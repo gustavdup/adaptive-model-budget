@@ -115,6 +115,7 @@ export async function fetchLimits(prev, { claude, now = () => Date.now(), ask = 
     // A big drop waits for the next reading (holdDrops). Which windows pace moved tighter carries over.
     const file = holdDrops(prev, { version: 1, fetched_at: at, fable_fetched_at, ...windows, last_error: null }, now());
     if (prev?.paced) file.paced = prev.paced;
+    if (prev?.spare) file.spare = prev.spare;
     return { ok: true, file };
   } catch (e) {
     // Count failures in a row, so a lasting problem is reported even when prompts are far apart.

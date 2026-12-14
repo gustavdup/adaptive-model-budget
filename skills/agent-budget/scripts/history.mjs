@@ -239,6 +239,42 @@ export function patternShares(h, { transcripts = false } = {}) {
   return { source, weeks: weeks.length, shares };
 }
 
+/**
+ * The most weekly % the user has used in one 4-hour block: { points, sure }, or null when nothing
+ * was ever recorded. It bounds how much of the week can still go before the reset (see burnBound in
+ * core.mjs). `sure` is true with MIN_WEEKS good weeks: only then is the record enough on its own.
+ *
+ * It errs on the high side. Every stored week counts, good or not, and this week so far. A run of
+ * half-seen blocks holds a rise that was spread over a gap, and all of it may have come in one
+ * block, so the run counts as one. A held jump counts too, before the next reading confirms it.
+ */
+export function maxBlockUse(h) {
+  const biggest = (w) => {
+    let max = 0;
+    let run = 0;
+    let len = 0;
+    // Twice round, so a run that wraps from the last block to the first is seen whole.
+    for (let i = 0; i < 2 * BLOCKS; i++) {
+      const b = i % BLOCKS;
+      if (w.c[b] > 0 && w.c[b] < 1 && len < BLOCKS) {
+        run += w.v[b];
+        len++;
+      } else {
+        run = 0;
+        len = 0;
+      }
+      max = Math.max(max, w.v[b], run);
+    }
+    return max;
+  };
+  let max = 0;
+  for (const w of [h.current, ...h.weeks]) max = Math.max(max, biggest(w));
+  if (h.last && typeof h.last.held === "number" && h.last.held > h.last.used) max = Math.max(max, h.last.held - h.last.used);
+  if (!(max > 0)) return null;
+  // Usage comes as whole percents, so under one point is too rough to bound anything.
+  return { points: Math.max(1, round2(max)), sure: goodWeeks(h).length >= MIN_WEEKS };
+}
+
 /** The share of a usual week that falls in [from, to). */
 export function shareBetween(shares, fromMs, toMs, tz = localOffsetMs) {
   if (!(toMs > fromMs)) return 0;

@@ -96,20 +96,21 @@ test("Fable mode drives plan/build/review/final check, weekly drives mechanical"
 test("fresh reading gives a line that matches the roles", () => {
   const b = buildBudget(limits(), resolveConfig(null), NOW);
   assert.equal(b.status, "fresh");
-  assert.equal(b.line, "Budget: 5h 20% open (resets in 2h) · week 10% open (resets in 4d4h) · Fable 10% open. Plan fable high, build opus medium, review fable high, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first.");
+  assert.equal(b.line, "Budget: 5h 20% open (resets in 2h) · week 10% open (resets in 4d4h) · Fable 10% open. Plan fable high, build opus medium, review fable high, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first. Hard tasks: plan and review one effort level up.");
 });
 
 test("the line follows the config, not fixed wording", () => {
   const cfg = resolveConfig({ roles: { open: { plan: "sonnet", final_check: "opus" } }, delegate: "spawn_only" });
   const b = buildBudget(limits(), cfg, NOW);
-  assert.match(b.line, /Plan sonnet high, build opus medium, review fable high, final check opus medium, mechanical sonnet low\.$/);
+  assert.match(b.line, /Plan sonnet high, build opus medium, review fable high, final check opus medium, mechanical sonnet low\. Hard tasks: plan and review one effort level up\.$/);
 });
 
 test("tight and out windows add advice", () => {
   const b = buildBudget(limits({ five_hour: win(80, 30), seven_day: win(92, 3000) }), resolveConfig(null), NOW);
   assert.match(b.line, /5h 80% tight \(resets in 30m\)/);
   assert.match(b.line, /mechanical haiku low/);
-  assert.match(b.line, / No new parallel fan-outs\.$/);
+  // The week is nearly out, so the line also says what to do with a large task.
+  assert.match(b.line, / No new parallel fan-outs\. Before a large task, ask the user once: go on lean, or wait for the reset\.$/);
   assert.doesNotMatch(b.line, /effort one level lower|Lowest subagent effort/);
 });
 

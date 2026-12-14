@@ -3,10 +3,10 @@
 // a model per role and the one-line Budget summary. Everything here is a plain function so it can be
 // tested without touching the disk.
 
-import { dayCheck, patternPace, patternShares } from "./history.mjs";
+import { BLOCK_MS, dayCheck, maxBlockUse, patternPace, patternShares } from "./history.mjs";
 
 /** Matches .claude-plugin/plugin.json. The job's copy of the scripts is refreshed when this is newer. */
-export const VERSION = "1.2.3";
+export const VERSION = "1.3.0";
 
 export const MODES = ["open", "steady", "tight", "out", "exhausted"];
 export const MODELS = ["fable", "opus", "sonnet", "haiku"];
@@ -30,7 +30,7 @@ export const DEFAULT_ROLES = Object.freeze({
 
 /** Subagent effort levels, lowest first. */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-/** The effort for each role's subagents, picked by the same mode as its model. */
+/** The effort for each role's subagents in each mode. effortFor picks the row for each role. */
 export const DEFAULT_EFFORT = Object.freeze({
   open: { plan: "high", build: "medium", review: "high", final_check: "medium", mechanical: "low" },
   steady: { plan: "high", build: "medium", review: "high", final_check: "medium", mechanical: "low" },
@@ -64,6 +64,35 @@ export const PACE_LOOSER_ELAPSED = 0.5;
  * the bar, so the mode does not flip back and forth on every reading.
  */
 export const PACE_HOLD = 10;
+/**
+ * "Enough left": when the most a window is likely to gain before its reset leaves it under 100 %, the
+ * window is open, whatever its % used. Saving then would only waste what is left. Two bounds:
+ * - blocks (weekly window only): the user's biggest 4-hour block on record, with BLOCK_MARGIN on top,
+ *   for every block still to come. With 2 good weeks of history it is used on its own.
+ * - rate: BURST times the average rate so far, once SPARE_MIN_ELAPSED of the window has gone. The
+ *   average counts idle nights too and work comes in bursts, so the factor is large and the bound
+ *   only fits in the last hour or two. Without 2 good weeks, the larger of the two bounds counts.
+ * A window becomes spare with SPARE_MARGIN points to spare, and stays so while any are left, so one
+ * point never flips the mode back and forth. It is a likely bound, not a proof: a user who works far
+ * harder than ever before can still reach the limit, shortly before it resets.
+ */
+export const BURST = 12;
+export const BLOCK_MARGIN = 1.5;
+export const SPARE_MIN_ELAPSED = 0.5;
+export const SPARE_MARGIN = 3;
+/**
+ * A 5h reset this near is worth waiting for: reaching the limit then costs minutes, not hours. Further
+ * off, a tight 5h window makes the effort and the mechanical model lean (its mode is a floor for them).
+ */
+export const NEAR_RESET_MIN = 20;
+/** What to do with a large task while the 5h or weekly limit is nearly out. */
+export const WHEN_OUT = ["ask", "lean", "wait"];
+export const DEFAULT_WHEN_OUT = "ask";
+/** The whole model budget on or off. Off: the line says so, and nothing is checked unless forced. */
+export const ENABLED = ["on", "off"];
+export const DEFAULT_ENABLED = "on";
+/** The line while the user has switched the model budget off. */
+export const OFF_LINE = "Budget: off. The user switched the model budget off: pick models and effort as you normally would, and do not run the budget script.";
 /** A drop of more than this many points within a window is held for one reading: it may be an odd answer. */
 export const DROP_POINTS = 2;
 export const WINDOW_KEYS = ["five_hour", "seven_day", "fable"];
@@ -96,7 +125,7 @@ export function resolveConfig(raw) {
   const src = raw == null ? {} : raw;
   if (!isObj(src)) {
     problems.push("config.json is not a JSON object");
-    return { thresholds: { ...DEFAULT_THRESHOLDS }, roles: cloneRoles(DEFAULT_ROLES), effort: cloneRoles(DEFAULT_EFFORT), delegate: DEFAULT_DELEGATE, pace: DEFAULT_PACE, transcripts: DEFAULT_TRANSCRIPTS, problems };
+    return { thresholds: { ...DEFAULT_THRESHOLDS }, roles: cloneRoles(DEFAULT_ROLES), effort: cloneRoles(DEFAULT_EFFORT), delegate: DEFAULT_DELEGATE, pace: DEFAULT_PACE, transcripts: DEFAULT_TRANSCRIPTS, when_out: DEFAULT_WHEN_OUT, enabled: DEFAULT_ENABLED, problems };
   }
 
   const thresholds = { ...DEFAULT_THRESHOLDS };
@@ -160,21 +189,34 @@ export function resolveConfig(raw) {
     if (TRANSCRIPTS.includes(src.transcripts)) transcripts = src.transcripts;
     else problems.push(`transcripts must be ${TRANSCRIPTS.join(" or ")}`);
   }
+  let when_out = DEFAULT_WHEN_OUT;
+  if (src.when_out !== undefined) {
+    if (WHEN_OUT.includes(src.when_out)) when_out = src.when_out;
+    else problems.push(`when_out must be ${WHEN_OUT.join(", ")}`);
+  }
+  let enabled = DEFAULT_ENABLED;
+  if (src.enabled !== undefined) {
+    if (ENABLED.includes(src.enabled)) enabled = src.enabled;
+    else problems.push(`enabled must be ${ENABLED.join(" or ")}`);
+  }
   // Keys starting with "_" are notes (like "_help") and are ignored.
   for (const k of Object.keys(src)) if (!k.startsWith("_") && !SETTINGS.includes(k)) problems.push(`${k} is not a setting (use ${SETTINGS.join(", ")})`);
-  return { thresholds, roles, effort, delegate, pace, transcripts, problems };
+  return { thresholds, roles, effort, delegate, pace, transcripts, when_out, enabled, problems };
 }
 
-const SETTINGS = ["thresholds", "roles", "effort", "delegate", "pace", "transcripts"];
+const SETTINGS = ["enabled", "thresholds", "roles", "effort", "delegate", "pace", "transcripts", "when_out"];
 
 export const CONFIG_HELP = [
   "Your own model-budget settings. Edit this file by hand, run /model-budget:budget-setup, or ask Claude to change them.",
+  "enabled: on or off. Off switches the whole model budget off: the line says so, Claude picks models as it normally would, and no usage checks run.",
   "thresholds: percent used where each mode starts. Whole numbers from 1 to 99, steady < tight < out. Exhausted is always 100.",
   "roles: the model for each role in each mode. The Fable limit's mode picks plan, build, review and final_check, unless the weekly limit is tight or worse and further along: then the weekly mode picks them. The weekly mode always picks mechanical.",
   "Models: fable, opus, sonnet, haiku. final_check can also be none.",
-  "effort: the effort for each role's subagents in each mode, picked by the same mode as the model. Levels: low, medium, high, xhigh, max.",
+  "effort: the effort for each role's subagents in each mode. A role on Fable uses the mode that picked its model; a role on any other model uses the weekly mode, because that is the limit it counts against. Levels: low, medium, high, xhigh, max.",
   "delegate: when plan and review go to subagents. bigger (a review subagent for medium tasks; for large ones, planning on the plan model too), always (both for every task that changes code), or spawn_only.",
-  "pace: on or off. On: a window used fast for the time gone moves one mode tighter (at most to tight), and one used slowly near its reset moves one mode looser. Never looser at the out threshold or over.",
+  "pace: on or off. On: a window used fast for the time gone moves one mode tighter (at most to tight), and one used slowly near its reset moves one mode looser. A weekly or Fable window with more left than you are likely to use before its reset counts as open. Off: the % used alone picks the mode.",
+  "The 5h limit: tight or worse with its reset more than 20 minutes off, its mode is a floor for the effort rows and the mechanical model. It never changes the plan, build or review models.",
+  "when_out: what to do with a large task while the 5h or weekly limit is nearly out. ask (ask you once: go on lean, or wait for the reset), lean (go on lean without asking), or wait (do not start it, and say when the limit resets).",
   "transcripts: off or on. On: once a day, learn your usual weekly rhythm from the times and token counts in Claude Code's local transcripts, so pace follows it from day one. Only times and counts are kept and used, never text. Off: the rhythm is learnt from the readings over 2 to 3 weeks.",
   "A bad value falls back to its default and the Budget line says so. Delete this file to go back to all the defaults.",
 ];
@@ -189,7 +231,7 @@ export function fullConfig(cfg) {
     }
     return out;
   };
-  return { _help: CONFIG_HELP, thresholds: { ...cfg.thresholds }, delegate: cfg.delegate, pace: cfg.pace, transcripts: cfg.transcripts ?? DEFAULT_TRANSCRIPTS, roles: table(cfg.roles), effort: table(cfg.effort) };
+  return { _help: CONFIG_HELP, enabled: cfg.enabled ?? DEFAULT_ENABLED, thresholds: { ...cfg.thresholds }, delegate: cfg.delegate, pace: cfg.pace, transcripts: cfg.transcripts ?? DEFAULT_TRANSCRIPTS, when_out: cfg.when_out ?? DEFAULT_WHEN_OUT, roles: table(cfg.roles), effort: table(cfg.effort) };
 }
 
 export const allowedModels = (role) => (role === "final_check" ? [...MODELS, "none"] : MODELS);
@@ -225,16 +267,21 @@ export function parseLimits(raw) {
   const fable_fetched_at = isIso(raw.fable_fetched_at) ? raw.fable_fetched_at : raw.fetched_at;
   const out = { version: 1, fetched_at: raw.fetched_at, fable_fetched_at, five_hour: validWindow(raw.five_hour), seven_day: validWindow(raw.seven_day), fable: validWindow(raw.fable), last_error };
   // held: a dropped % waiting for the next reading to confirm it. paced: windows pace moved tighter.
+  // spare: windows with enough left until their reset.
   const held = {};
   const paced = {};
+  const spare = {};
   for (const k of WINDOW_KEYS) {
     const h = isObj(raw.held) ? raw.held[k] : undefined;
     if (typeof h === "number" && Number.isFinite(h) && h >= 0 && h <= 1000) held[k] = h;
     const p = isObj(raw.paced) ? raw.paced[k] : undefined;
     if (isIso(p)) paced[k] = p;
+    const s = isObj(raw.spare) ? raw.spare[k] : undefined;
+    if (isIso(s)) spare[k] = s;
   }
   if (Object.keys(held).length) out.held = held;
   if (Object.keys(paced).length) out.paced = paced;
+  if (Object.keys(spare).length) out.spare = spare;
   return out;
 }
 
@@ -278,6 +325,13 @@ export function pacedWindows(budget) {
   return out;
 }
 
+/** The windows that have enough left until their reset in this budget, by their reset time, for limits.json. */
+export function spareWindows(budget) {
+  const out = {};
+  for (const k of WINDOW_KEYS) if (budget?.[k]?.spare) out[k] = budget[k].resets_at;
+  return out;
+}
+
 /**
  * The three windows from Claude Code's answer to a `get_usage` control request (`response.rate_limits`).
  * `prev` supplies the Fable window when the answer lists none: Claude Code leaves `model_scoped` out
@@ -291,11 +345,13 @@ export function windowsFromUsage(rateLimits, prev) {
     const w = rateLimits[key];
     return isObj(w) ? windowOf(w.utilization, w.resets_at, severityOf((l) => l.kind === kind)) : null;
   };
-  const isFable = (l) => l.kind === "weekly_scoped" && isObj(l.scope) && isObj(l.scope.model) && l.scope.model.display_name === "Fable";
+  // "Fable", or a longer name with that word in it ("Fable 5.2", "Claude Fable").
+  const named = (n) => typeof n === "string" && /\bfable\b/i.test(n);
+  const isFable = (l) => l.kind === "weekly_scoped" && isObj(l.scope) && isObj(l.scope.model) && named(l.scope.model.display_name);
 
   let fable = null;
   const scoped = Array.isArray(rateLimits.model_scoped) ? rateLimits.model_scoped.filter(isObj) : null;
-  const fromScoped = scoped?.find((m) => m.display_name === "Fable");
+  const fromScoped = scoped?.find((m) => named(m.display_name));
   if (fromScoped) fable = windowOf(fromScoped.utilization, fromScoped.resets_at, severityOf(isFable));
   if (!fable) {
     const l = limits.find(isFable);
@@ -362,11 +418,30 @@ export function pacedMode(mode, pace, resetsInMin, windowMin, tighterAt = PACE_T
 }
 
 /**
+ * The most points a window is likely to gain before its reset, or null when there is no telling.
+ * `blocks` is the user's biggest 4-hour block on record, { points, sure } in weekly %, when the
+ * history has one (see maxBlockUse). A sure record is used on its own; otherwise the larger of the
+ * block bound and the rate bound counts, and the rate bound must exist.
+ */
+export function burnBound(used, resetsInMin, windowMin, blocks = null) {
+  if (!windowMin || resetsInMin <= 0 || resetsInMin > windowMin) return null;
+  const block = blocks ? blocks.points * BLOCK_MARGIN * Math.ceil(resetsInMin / (BLOCK_MS / 60_000)) : null;
+  if (blocks?.sure) return block;
+  const gone = windowMin - resetsInMin;
+  if (gone < SPARE_MIN_ELAPSED * windowMin) return null;
+  return Math.max((used / gone) * BURST * resetsInMin, block ?? 0);
+}
+
+/**
  * A window whose reset time has passed counts as 0 % until the next reading.
  * `windowMin` (the window's length) turns on pace; without it the mode comes from the % used alone.
  * Pace is worked out at `readMs`, the time of the reading, so an ageing reading keeps its pace.
+ * `burnOf(used, readMins)` gives the most the window is likely to gain (see burnBound). With it, a
+ * window that would stay under 100 % is open ("spare"), unless it is exhausted, Claude marks it
+ * critical, or it is on pace for 100 % or more. `wasSpare`: it was spare at the last reading, so it
+ * stays spare without the margin.
  */
-export function budgetWindow(w, nowMs, thresholds = DEFAULT_THRESHOLDS, windowMin = null, readMs = nowMs, tighterAt = undefined, paceOf = null, wasTighter = false) {
+export function budgetWindow(w, nowMs, thresholds = DEFAULT_THRESHOLDS, windowMin = null, readMs = nowMs, tighterAt = undefined, paceOf = null, wasTighter = false, burnOf = null, wasSpare = false) {
   if (!w) return null;
   if (Date.parse(w.resets_at) <= nowMs) return { used: 0, mode: "open", used_mode: "open", pace: null, resets_at: w.resets_at, resets_in_min: 0 };
   const used = Math.round(w.used);
@@ -380,9 +455,12 @@ export function budgetWindow(w, nowMs, thresholds = DEFAULT_THRESHOLDS, windowMi
   const fullBar = fromPattern !== null && fromPattern !== undefined ? PACE_TIGHTER_PATTERN : tighterAt ?? PACE_TIGHTER.five_hour;
   // Already moved tighter at the last reading: it stays so until pace is well under the bar.
   const bar = wasTighter ? fullBar - PACE_HOLD : fullBar;
-  const mode = pacedMode(usedMode, pace, readMins, windowMin, bar);
+  const burn = windowMin && burnOf && usedMode !== "exhausted" && w.severity !== "critical" ? burnOf(used, readMins) : null;
+  const room = burn === null || burn === undefined ? null : 100 - used - burn;
+  const spare = room !== null && (pace === null || pace < 100) && (wasSpare ? room > 0 : room >= SPARE_MARGIN);
+  const mode = spare ? "open" : pacedMode(usedMode, pace, readMins, windowMin, bar);
   const pace_from = pace === null ? null : fromPattern !== null && fromPattern !== undefined ? "pattern" : "line";
-  return { used, mode, used_mode: usedMode, pace, pace_from, resets_at: w.resets_at, resets_in_min: mins };
+  return { used, mode, used_mode: usedMode, pace, pace_from, spare, resets_at: w.resets_at, resets_in_min: mins };
 }
 
 /**
@@ -397,19 +475,43 @@ export function fableRoleMode(fableMode, weeklyMode) {
   return MODES.indexOf(w) > MODES.indexOf(f) ? w : f;
 }
 
-/** fableRoleMode picks plan/build/review/final check; weekly mode picks mechanical.
- * No reading means Fable `steady` and weekly `open`: that is also the fallback. */
-export function rolesFor(fableMode, weeklyMode, roles = DEFAULT_ROLES) {
+/** The tighter of two modes (null counts as no mode). */
+const tighterMode = (a, b) => (b && MODES.indexOf(b) > MODES.indexOf(a) ? b : a);
+
+/**
+ * The floor the 5h window puts under the effort rows and the mechanical model: its own mode (at most
+ * out) while it is tight or worse and its reset is not near. null otherwise.
+ */
+export function leanFloor(fiveMode, resetsInMin) {
+  if (!fiveMode || MODES.indexOf(fiveMode) < MODES.indexOf("tight") || resetsInMin <= NEAR_RESET_MIN) return null;
+  return fiveMode === "exhausted" ? "out" : fiveMode;
+}
+
+/** fableRoleMode picks plan/build/review/final check; weekly mode picks mechanical, never looser than
+ * `floor` (see leanFloor). No reading means Fable `steady` and weekly `open`: that is also the fallback. */
+export function rolesFor(fableMode, weeklyMode, roles = DEFAULT_ROLES, floor = null) {
   const f = roles[fableRoleMode(fableMode, weeklyMode)];
-  const w = roles[weeklyMode ?? "open"];
+  const w = roles[tighterMode(weeklyMode ?? "open", floor)];
   const out = {};
   for (const r of FABLE_ROLES) out[r] = f[r];
   for (const r of WEEKLY_ROLES) out[r] = w[r];
   return out;
 }
 
-/** The effort per role, picked by the same modes as the models. */
-export const effortFor = (fableMode, weeklyMode, effort = DEFAULT_EFFORT) => rolesFor(fableMode, weeklyMode, effort);
+/**
+ * The effort per role. A role whose model is Fable uses the mode that picked that model. A role on any
+ * other model uses the weekly mode: that is the limit it counts against, so a Fable limit that is
+ * nearly out never lowers the effort of the Opus that stands in for it. `picked` is the models from
+ * rolesFor (the default ones when left out). `floor` is the 5h floor (see leanFloor).
+ */
+export function effortFor(fableMode, weeklyMode, effort = DEFAULT_EFFORT, picked = null, floor = null) {
+  const models = picked ?? rolesFor(fableMode, weeklyMode);
+  const f = fableRoleMode(fableMode, weeklyMode);
+  const w = weeklyMode ?? "open";
+  const out = {};
+  for (const r of ROLES) out[r] = effort[tighterMode(FABLE_ROLES.includes(r) && models[r] === "fable" ? f : w, floor)][r];
+  return out;
+}
 
 // ---------- the line ----------
 
@@ -434,8 +536,9 @@ export function longUntil(mins) {
 function windowText(label, w, withReset) {
   if (!w) return `${label} n/a`;
   const notes = [];
-  // Say "on pace for" only when pace moved the mode, so the line stays short.
-  if (w.pace !== null && w.pace !== undefined && w.mode !== w.used_mode) notes.push(`on pace for ${w.pace}%`);
+  // Say why only when the mode is not the one the % used gives, so the line stays short.
+  if (w.spare && w.mode !== w.used_mode) notes.push("enough left");
+  else if (w.pace !== null && w.pace !== undefined && w.mode !== w.used_mode) notes.push(`on pace for ${w.pace}%`);
   if (withReset && w.resets_in_min > 0) notes.push(`resets in ${shortUntil(w.resets_in_min)}`);
   return `${label} ${w.used}% ${w.mode}${notes.length ? ` (${notes.join(", ")})` : ""}`;
 }
@@ -450,18 +553,88 @@ export function rolesText(roles, effort = null) {
   return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
 }
 
-function adviceText(fiveHourMode) {
-  let s = "";
-  if (fiveHourMode === "tight") s += " No new parallel fan-outs.";
-  else if (fiveHourMode === "out") s += " 5h nearly out: finish what is running; at most one review subagent.";
-  else if (fiveHourMode === "exhausted") s += " 5h limit reached: start no new subagents.";
-  return s;
+/** The 5h advice. With the reset near, waiting for it beats going lean for hours. */
+function adviceText(fiveHourMode, resetsInMin) {
+  const near = resetsInMin <= NEAR_RESET_MIN;
+  const soon = `resets in ${shortUntil(Math.max(1, resetsInMin))}`;
+  if (fiveHourMode === "tight") return near ? "" : " No new parallel fan-outs.";
+  if (fiveHourMode === "out") return near ? ` 5h nearly out, but it ${soon}: small steps and no new subagents until then.` : " 5h nearly out: finish what is running; one subagent at a time, no plan or final check.";
+  if (fiveHourMode === "exhausted") return near ? ` 5h limit reached, ${soon}: start no new subagents until then.` : " 5h limit reached: start no new subagents.";
+  return "";
 }
 
-function delegateText(delegate) {
-  if (delegate === "always") return " Every task: plan on the plan model, then review in a subagent.";
+const HARD_TEXT = " Hard tasks: plan and review one effort level up.";
+const DOWN_TEXT = " Session model: if yours is dearer than the build model, build in a subagent too, and tell the user once to switch model.";
+
+function whenOutText(whenOut) {
+  if (whenOut === "lean") return " For a large task, go on lean and say so in one line.";
+  if (whenOut === "wait") return " Do not start a large task: tell the user when the limit resets.";
+  return " Before a large task, ask the user once: go on lean, or wait for the reset.";
+}
+
+/**
+ * The roles, the effort and the sentences after them, from the three modes. `five` is the 5h window's
+ * { mode, mins } (mins to its reset), or null. Shared by the fresh line and the fallback.
+ * - floor: the 5h floor for the effort rows and the mechanical model.
+ * - blocked: the 5h limit (reset not near) or the weekly limit is nearly out or reached. Then the
+ *   when_out sentence says what to do with a large task.
+ * - hard: room to spend more on a hard task (a fresh reading, week open or steady, 5h not out, no floor).
+ * - down: the top model is being saved, so a session that runs on it is the big spender.
+ * - care: what needs care now (the 5h advice and the when_out sentence, without the times). The agent
+ *   hook gives the line again when it changes. "" when nothing does.
+ */
+function rolePlan(cfg, fableMode, weeklyMode, five, blind = false) {
+  const at = (m) => MODES.indexOf(m ?? "open");
+  const fiveMode = five?.mode ?? null;
+  const mins = five?.mins ?? 0;
+  const near = mins <= NEAR_RESET_MIN;
+  const floor = leanFloor(fiveMode, mins);
+  const roles = rolesFor(fableMode, weeklyMode, cfg.roles, floor);
+  const effort = effortFor(fableMode, weeklyMode, cfg.effort ?? DEFAULT_EFFORT, roles, floor);
+  const stop = fiveMode === "exhausted";
+  const fiveOut = at(fiveMode) >= at("out");
+  const blocked = (fiveOut && !near) || at(weeklyMode) >= at("out");
+  const advice = adviceText(fiveMode, mins);
+  // A limit that is reached leaves nothing to choose: the question is only for one that is nearly out.
+  const ask = blocked && !stop && weeklyMode !== "exhausted" ? whenOutText(cfg.when_out) : "";
+  return {
+    roles,
+    effort,
+    // With the 5-hour limit reached, no subagents at all: drop the delegate sentence.
+    delegate: stop ? "" : delegateText(cfg.delegate),
+    delegateShort: stop ? "" : delegateText(cfg.delegate, true),
+    hard: !blind && !fiveOut && !blocked && floor === null && at(weeklyMode) < at("tight") ? HARD_TEXT : "",
+    down: !stop && !(fiveOut && near) && at(fableRoleMode(fableMode, weeklyMode)) >= at("tight") ? DOWN_TEXT : "",
+    advice,
+    ask,
+    care: advice || ask ? `${fiveMode ?? ""}/${near ? "near" : "far"}/${ask}` : "",
+  };
+}
+
+/**
+ * The line, from its parts. When it would pass the cap, the least needed parts go first: the hard
+ * task note, the session model note, the day note, then the text of a failed check (`note`, which
+ * sits inside `head` or `age`). Last, the delegate sentence takes its short form: it is never left
+ * out, because a line without it means "no delegation" to the skill. So the instructions at the end
+ * are never cut. The target leaves room for the agent hook's longer first words.
+ */
+const FIT_LINE = MAX_LINE - 8;
+function fitLine(head, day, age, p, tell, note = "") {
+  const drop = { hard: p.hard, down: p.down, day, note, delegate: p.delegate };
+  const cut = (s) => (note && !drop.note ? s.replace(note, "") : s);
+  const build = () => `${cut(head)}${drop.day}${cut(age)} ${rolesText(p.roles, p.effort)}${drop.delegate}${drop.hard}${drop.down}${p.advice}${p.ask}${tell}`;
+  for (const k of ["hard", "down", "day", "note", "delegate"]) {
+    if (build().length <= FIT_LINE) break;
+    drop[k] = k === "delegate" ? p.delegateShort : "";
+  }
+  return clean(build());
+}
+
+/** The delegate sentence. The short form is for a line that is full: it starts with the same words. */
+function delegateText(delegate, short = false) {
+  if (delegate === "always") return short ? " Every task: plan first, then review in a subagent." : " Every task: plan on the plan model, then review in a subagent.";
   if (delegate === "spawn_only") return "";
-  return " Medium and large tasks: review in a subagent; for large ones, plan on the plan model first.";
+  return short ? " Medium and large tasks: review in a subagent; large: plan first." : " Medium and large tasks: review in a subagent; for large ones, plan on the plan model first.";
 }
 
 /**
@@ -503,9 +676,6 @@ function failureText(limits, nowMs) {
   return { note: `; ${what}: ${msg}`, failing: count >= 2 };
 }
 
-/** The tighter of two modes (null counts as no mode). */
-const tighterMode = (a, b) => (b && MODES.indexOf(b) > MODES.indexOf(a) ? b : a);
-
 /** Strip control characters and cap the length: the line goes straight into the prompt. */
 export function clean(s) {
   const t = String(s).replace(/[\u0000-\u001f\u007f]/g, " ");
@@ -517,6 +687,10 @@ export const isoSeconds = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/
 /** The whole budget: what budget.json holds and what the hook prints. */
 export function buildBudget(limits, config, nowMs, history = null) {
   const cfg = config ?? resolveConfig(null);
+  // Switched off by the user: no roles, no advice, nothing to tell. The reading is not looked at.
+  if (cfg.enabled === "off") {
+    return { schema_version: 1, at: isoSeconds(nowMs), limits_fetched_at: limits?.fetched_at ?? null, status: "off", five_hour: null, seven_day: null, fable: null, pace_source: "off", day: null, roles: null, effort: null, alert: false, care: "", line: OFF_LINE };
+  }
   const status = readingStatus(limits, nowMs);
   const base = { schema_version: 1, at: isoSeconds(nowMs), limits_fetched_at: limits?.fetched_at ?? null, status };
 
@@ -540,17 +714,17 @@ export function buildBudget(limits, config, nowMs, history = null) {
     const fableMode = tighterMode("steady", modeOf("fable"));
     const weeklyMode = tighterMode("open", modeOf("seven_day"));
     const fiveMode = modeOf("five_hour");
-    const roles = rolesFor(fableMode, weeklyMode, cfg.roles);
-    const effort = effortFor(fableMode, weeklyMode, cfg.effort);
+    const five = fiveMode ? { mode: fiveMode, mins: Math.round((Date.parse(still("five_hour").resets_at) - nowMs) / 60_000) } : null;
+    // No fresh reading: never the hard-task note, which spends more.
+    const p = rolePlan(cfg, fableMode, weeklyMode, five, true);
     const seen = [["five_hour", "5h"], ["seven_day", "week"], ["fable", "Fable"]].filter(([k]) => still(k)).map(([k, label]) => `${label} ${Math.round(still(k).used)}%`);
     const lastSeen = seen.length ? `: ${seen.join(", ")}` : "";
     const what =
       status === "stale"
         ? `reading is stale (last good reading ${longUntil(Math.max(0, Math.round(ageMs(limits.fetched_at, nowMs) / 60_000)))} ago${lastSeen}${fail.note})`
         : `no usage reading yet${fail.note}`;
-    const delegate = fiveMode === "exhausted" ? "" : delegateText(cfg.delegate);
-    const line = clean(`Budget: ${what}. Fallback: ${rolesText(roles, effort)}${delegate}${adviceText(fiveMode)}${tellText(cfg.problems, fail.failing)}`);
-    return { ...base, five_hour: null, seven_day: null, fable: null, pace_source: paceSource(cfg, history), day: null, roles, effort, line };
+    const line = fitLine(`Budget: ${what}. Fallback:`, "", "", p, tellText(cfg.problems, fail.failing), fail.note);
+    return { ...base, five_hour: null, seven_day: null, fable: null, pace_source: paceSource(cfg, history), day: null, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line };
   }
 
   const paceOn = cfg.pace !== "off";
@@ -566,32 +740,35 @@ export function buildBudget(limits, config, nowMs, history = null) {
     const resetMs = Date.parse(w.resets_at);
     return [PACE_TIGHTER.seven_day, (used) => patternPace(used, resetMs, at, WINDOW_MIN.seven_day, pattern.shares, day)];
   };
+  // Enough left: the weekly window is bounded by the user's biggest block on record when there is
+  // one; without it, and for Fable (the history is in weekly %), by a multiple of the rate so far.
+  const blocks = paceOn && history ? maxBlockUse(history) : null;
+  const burn = (key, record) => (used, readMins) => burnBound(used, readMins, WINDOW_MIN[key], record);
+  const wasSpare = (k) => Boolean(limits[k] && limits.spare?.[k]) && sameReset(limits.spare[k], limits[k].resets_at);
   const was = (k) => Boolean(limits[k] && limits.paced?.[k]) && sameReset(limits.paced[k], limits[k].resets_at);
   const five_hour = budgetWindow(limits.five_hour, nowMs, cfg.thresholds, len("five_hour"), readAt, PACE_TIGHTER.five_hour, null, was("five_hour"));
-  const seven_day = budgetWindow(limits.seven_day, nowMs, cfg.thresholds, len("seven_day"), readAt, ...weekly(limits.seven_day, readAt), was("seven_day"));
+  const seven_day = budgetWindow(limits.seven_day, nowMs, cfg.thresholds, len("seven_day"), readAt, ...weekly(limits.seven_day, readAt), was("seven_day"), burn("seven_day", blocks), wasSpare("seven_day"));
   // A Fable window carried over from an older answer is dropped once it is stale itself.
   const fableFresh = ageMs(limits.fable_fetched_at ?? limits.fetched_at, nowMs) <= STALE_AFTER_MS;
-  const fable = fableFresh ? budgetWindow(limits.fable, nowMs, cfg.thresholds, len("fable"), fableReadAt, ...weekly(limits.fable, fableReadAt), was("fable")) : null;
+  const fable = fableFresh ? budgetWindow(limits.fable, nowMs, cfg.thresholds, len("fable"), fableReadAt, ...weekly(limits.fable, fableReadAt), was("fable"), burn("fable", null), wasSpare("fable")) : null;
   // A pace step between open and steady (either way) that changes nothing only adds noise: undo it.
-  // 5h steady has no advice, and weekly steady only matters when its mechanical row differs from open.
+  // 5h steady has no advice, and weekly steady only matters when its mechanical model or an effort differs from open.
   const openSteady = (w) => w && w.mode !== w.used_mode && ["open", "steady"].includes(w.mode) && ["open", "steady"].includes(w.used_mode);
   const undo = (w) => Object.assign(w, { mode: w.used_mode });
   if (openSteady(five_hour)) undo(five_hour);
-  const sameRow = (t) => WEEKLY_ROLES.every((r) => t.open[r] === t.steady[r]);
-  if (openSteady(seven_day) && sameRow(cfg.roles) && sameRow(cfg.effort ?? DEFAULT_EFFORT)) undo(seven_day);
+  // The weekly effort rows count for every role: any role on a model other than Fable uses them.
+  const sameRow = (t, roles) => roles.every((r) => t.open[r] === t.steady[r]);
+  if (openSteady(seven_day) && sameRow(cfg.roles, WEEKLY_ROLES) && sameRow(cfg.effort ?? DEFAULT_EFFORT, ROLES)) undo(seven_day);
   // Fable open and steady only differ when their plan, build, review or final check rows differ
   // (they are the same with "all Opus", for example).
   const sameFableRow = (t) => FABLE_ROLES.every((r) => t.open[r] === t.steady[r]);
   if (openSteady(fable) && sameFableRow(cfg.roles) && sameFableRow(cfg.effort ?? DEFAULT_EFFORT)) undo(fable);
-  const roles = rolesFor(fable?.mode ?? null, seven_day?.mode ?? null, cfg.roles);
-  const effort = effortFor(fable?.mode ?? null, seven_day?.mode ?? null, cfg.effort);
+  const p = rolePlan(cfg, fable?.mode ?? null, seven_day?.mode ?? null, five_hour ? { mode: five_hour.mode, mins: five_hour.resets_in_min } : null);
   const ageMin = Math.round(ageMs(limits.fetched_at, nowMs) / 60_000);
   const age = ageMs(limits.fetched_at, nowMs) > REFRESH_AFTER_MS ? ` Reading ${ageMin} min old${fail.note}.` : "";
-  const head = `Budget: ${windowText("5h", five_hour, true)} · ${windowText("week", seven_day, true)} · ${windowText("Fable", fable, false)}.${dayText(day)}${age}`;
-  // With the 5-hour limit reached, no subagents at all: drop the delegate sentence.
-  const delegate = five_hour?.mode === "exhausted" ? "" : delegateText(cfg.delegate);
-  const line = clean(`${head} ${rolesText(roles, effort)}${delegate}${adviceText(five_hour?.mode)}${tellText(cfg.problems, Boolean(age) && fail.failing)}`);
-  return { ...base, five_hour, seven_day, fable, pace_source: pattern ? pattern.source : paceOn ? "straight line" : "off", day, roles, effort, line };
+  const head = `Budget: ${windowText("5h", five_hour, true)} · ${windowText("week", seven_day, true)} · ${windowText("Fable", fable, false)}.`;
+  const line = fitLine(head, dayText(day), age, p, tellText(cfg.problems, Boolean(age) && fail.failing), fail.note);
+  return { ...base, five_hour, seven_day, fable, pace_source: pattern ? pattern.source : paceOn ? "straight line" : "off", day, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line };
 }
 
 /** Where weekly pace comes from: "readings", "transcripts", "straight line" or "off". */

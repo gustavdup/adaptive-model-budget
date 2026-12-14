@@ -1,5 +1,5 @@
 {
-  "description": "Adds the model-budget Budget line to every prompt. Prints the last reading at once and refreshes it in the background when it is over 15 minutes old.",
+  "description": "Adds the model-budget Budget line to every prompt. Prints the last reading at once and refreshes it in the background when it is over 15 minutes old. After a subagent call, gives the line again when a limit needs care.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -7,6 +7,18 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs\" hook 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs\" agent-hook 2>/dev/null || true",
             "timeout": 5
           }
         ]

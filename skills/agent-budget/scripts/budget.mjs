@@ -3,10 +3,11 @@
 //
 //   node budget.mjs                  check: refresh if over 15 min old, then print the Budget line
 //   node budget.mjs hook             for the UserPromptSubmit hook: print the line now, refresh in the background
+//   node budget.mjs agent-hook       for the PostToolUse hook on the Agent tool: the line again, only when a limit needs care
 //   node budget.mjs refresh [--force] [--quiet]
 //   node budget.mjs show             reading, pace, thresholds, model and effort tables, background job, config problems
 //   node budget.mjs config           print the effective config as JSON
-//   node budget.mjs config set KEY=VALUE ...   e.g. thresholds.tight=80 open.plan=opus all.mechanical=haiku effort.all.build=high delegate=always pace=off
+//   node budget.mjs config set KEY=VALUE ...   e.g. thresholds.tight=80 open.plan=opus all.mechanical=haiku effort.all.build=high delegate=always pace=off when_out=lean enabled=off
 //   node budget.mjs config init      write every setting out to config.json, ready to edit by hand
 //   node budget.mjs config reset     back to the defaults (written out in full)
 //   node budget.mjs job on|off|status
@@ -20,7 +21,7 @@ import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, EFFORTS, MAX_FILE_BYTES, MODES, PACE, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, ROLES, TRANSCRIPTS, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, parseLimits, resolveConfig, rolesFor, rolesText, validModel } from "./core.mjs";
+import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, EFFORTS, ENABLED, OFF_LINE, MAX_FILE_BYTES, MODES, NEAR_RESET_MIN, PACE, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
 import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
@@ -28,7 +29,9 @@ import { installJob, jobStatus, syncJobScripts, uninstallJob } from "./job.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const LOCK_STALE_MS = 60_000;
-export const OWN_FILES = ["config.json", "limits.json", "budget.json", "history.json", "refresh.lock", "run.log", "bin"];
+export const OWN_FILES = ["config.json", "limits.json", "budget.json", "history.json", "agent-hook.json", "refresh.lock", "run.log", "bin"];
+/** The agent hook gives the same news again only after this long, so a fan-out does not repeat it. */
+const HOOK_REPEAT_MS = 10 * 60_000;
 /** The transcript scan runs at most this often, and only in a background refresh. */
 const SCAN_EVERY_MS = 24 * 3_600_000;
 /** run.log (the job's output) is cut back to its last LOG_KEEP bytes once it passes LOG_MAX. */
@@ -41,6 +44,7 @@ const paths = (dir) => ({
   limits: join(dir, "limits.json"),
   budget: join(dir, "budget.json"),
   history: join(dir, "history.json"),
+  hookState: join(dir, "agent-hook.json"),
   lock: join(dir, "refresh.lock"),
 });
 
@@ -180,9 +184,16 @@ const lockHeld = (path) => {
   }
 };
 
-/** Fetch when needed (or forced). Returns { ran, ok, budget }. */
+/** True when the user has switched the whole model budget off. */
+const isOff = (dir) => loadConfig(dir).enabled === "off";
+
+/**
+ * Fetch when needed (or forced). Returns { ran, ok, budget }. With the budget off, only a forced
+ * check fetches (an explicit command): the hook's spawn and the job run without --force.
+ */
 export async function refresh(dir, { force = false, now = () => Date.now(), fetch = fetchLimits, env = process.env, scan = false, scanner = scanTranscripts } = {}) {
   const p = paths(dir);
+  if (!force && isOff(dir)) return { ran: false, ok: true, off: true, budget: currentBudget(dir, now()) };
   if (!force && !needsRefresh(loadLimits(dir), now())) return { ran: false, ok: true, budget: currentBudget(dir, now()) };
   const token = takeLock(p.lock);
   if (!token) return { ran: false, ok: true, busy: true, budget: currentBudget(dir, now()) };
@@ -195,9 +206,12 @@ export async function refresh(dir, { force = false, now = () => Date.now(), fetc
     if (ok) {
       scanDue = recordHistory(dir, file, now()) && scan;
       // Note which windows pace moves tighter now, so the next reading keeps them there unless pace
-      // drops well under the bar.
+      // drops well under the bar. The same for windows with enough left until their reset.
       try {
-        file.paced = pacedWindows(buildBudget(parseLimits(file), loadConfig(dir), now(), loadHistory(dir)));
+        // Worked out as if on, so a forced check while the budget is off keeps the pace state right.
+        const b = buildBudget(parseLimits(file), { ...loadConfig(dir), enabled: "on" }, now(), loadHistory(dir));
+        file.paced = pacedWindows(b);
+        file.spare = spareWindows(b);
       } catch {}
     }
     writeAtomic(p.limits, file);
@@ -230,12 +244,46 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
   } catch {}
   try {
     const limits = loadLimits(dir);
-    line = buildBudget(limits, loadConfig(dir), nowMs, loadHistory(dir)).line;
-    if (needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
+    const b = buildBudget(limits, loadConfig(dir), nowMs, loadHistory(dir));
+    line = b.line;
+    // Switched off: the off line, and no check in the background.
+    if (b.status !== "off" && needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
   } catch {
     // never block a prompt
   }
   return clean(line);
+}
+
+/**
+ * For the PostToolUse hook on the Agent tool. A long turn has no new prompt, so the Budget line it
+ * started with grows old while subagents spend. After each subagent call this starts the same
+ * background refresh, and gives the line again only when there is news:
+ * - a limit needs care (5h advice, or the large-task sentence), and that was not said in the last
+ *   10 minutes with the same roles;
+ * - or that care has just ended, said once, so the model does not stay on the careful line.
+ * "" otherwise, so a normal turn gets no extra text. What was last said is kept in agent-hook.json.
+ */
+export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn } = {}) {
+  try {
+    // Switched off: nothing to say and nothing to check.
+    if (isOff(dir)) return "";
+    const limits = loadLimits(dir);
+    const b = buildBudget(limits, loadConfig(dir), nowMs, loadHistory(dir));
+    if (needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
+    const key = b.alert ? `${b.care} ${rolesText(b.roles, b.effort)}` : "";
+    const last = readJson(paths(dir).hookState).value;
+    const lastKey = typeof last?.key === "string" ? last.key : "";
+    const lastAt = typeof last?.at === "string" ? Date.parse(last.at) : NaN;
+    const recent = nowMs - lastAt < HOOK_REPEAT_MS && nowMs >= lastAt;
+    if (key ? key === lastKey && recent : !lastKey) return "";
+    try {
+      writeAtomic(paths(dir).hookState, { key, at: new Date(nowMs).toISOString() });
+    } catch {}
+    // The line is clean and leaves room for these first words (see fitLine), so the cap still holds.
+    return clean(`Budget update: ${b.line.replace(/^Budget: /, "")}`);
+  } catch {
+    return ""; // never block a tool call
+  }
 }
 
 function defaultSpawn() {
@@ -253,19 +301,25 @@ export function showText(dir, nowMs = Date.now()) {
   const history = loadHistory(dir);
   const b = buildBudget(limits, cfg, nowMs, history);
   const out = [b.line, ""];
+  const off = b.status === "off";
+  if (off) out.push("Model budget: off (config set enabled=on turns it on).");
   if (limits?.fetched_at) out.push(`Reading: ${longUntil(Math.max(0, Math.round((nowMs - Date.parse(limits.fetched_at)) / 60_000)))} old (${limits.fetched_at}).`);
   else out.push("Reading: none yet.");
   if (limits?.last_error) out.push(`Last check failed at ${limits.last_error.at}${limits.last_error.count > 1 ? ` (${limits.last_error.count} in a row)` : ""}: ${limits.last_error.message}`);
   const t = cfg.thresholds;
   out.push(`Thresholds: open under ${t.steady} %, steady ${t.steady} to ${t.tight} %, tight ${t.tight} to ${t.out} %, out ${t.out} % or more, exhausted 100 %.`);
   out.push(`Delegate: ${cfg.delegate} (bigger: a review subagent for medium tasks, and for large ones planning on the plan model too; always: both for every task that changes code; spawn_only: only when spawning anyway).`);
-  out.push(`Pace: ${cfg.pace} (on: on pace for ${PACE_TIGHTER.five_hour} % or more at the reset moves a window one mode tighter, at most to tight; on pace for under ${PACE_LOOSER} % with half the window gone moves it one mode looser, never from out).`);
+  out.push(`Pace: ${cfg.pace} (on: on pace for ${PACE_TIGHTER.five_hour} % or more at the reset moves a window one mode tighter, at most to tight; on pace for under ${PACE_LOOSER} % with half the window gone moves it one mode looser, never from out; a weekly or Fable window with more left than you are likely to use before its reset is open).`);
+  out.push(`5h limit: tight or worse with its reset more than ${NEAR_RESET_MIN} min off, its mode is a floor for the effort rows and the mechanical model. With the reset nearer, the line says to wait for it.`);
+  out.push(`When out: ${cfg.when_out} (a large task while the 5h or weekly limit is nearly out. ask: ask you once, go on lean or wait for the reset; lean: go on lean without asking; wait: do not start it).`);
   const weeks = goodWeeks(history).length;
   const wk = `${weeks} full week${weeks === 1 ? "" : "s"} of readings`;
+  // From the settings, not the budget: with the budget off, the budget has no pace.
+  const pace = paceSource(cfg, history);
   const source =
-    b.pace_source === "readings" ? `your own rhythm (${wk}, tighter at ${PACE_TIGHTER_PATTERN} %)`
-    : b.pace_source === "transcripts" ? `your transcript rhythm (scanned ${history.transcripts.scanned_at.slice(0, 10)}, tighter at ${PACE_TIGHTER_PATTERN} %) until there are ${MIN_WEEKS} weeks of readings (now ${weeks})`
-    : b.pace_source === "off" ? "nothing (pace is off)"
+    pace === "readings" ? `your own rhythm (${wk}, tighter at ${PACE_TIGHTER_PATTERN} %)`
+    : pace === "transcripts" ? `your transcript rhythm (scanned ${history.transcripts.scanned_at.slice(0, 10)}, tighter at ${PACE_TIGHTER_PATTERN} %) until there are ${MIN_WEEKS} weeks of readings (now ${weeks})`
+    : pace === "off" ? "nothing (pace is off)"
     : `a straight line (tighter at ${PACE_TIGHTER.seven_day} %) until there are ${MIN_WEEKS} weeks of readings (now ${weeks})`;
   out.push(`  Weekly and Fable pace follow ${source}. The 5h window always uses a straight line.`);
   const scanned = history.transcripts ? ` (last scan ${history.transcripts.scanned_at.slice(0, 10)}${history.transcripts.shares ? "" : ", found nothing"})` : " (no scan yet: it runs in the next background check)";
@@ -273,17 +327,19 @@ export function showText(dir, nowMs = Date.now()) {
   if (b.day) out.push(`  Today: ${b.day.actual} points of the week used, usually ${b.day.typical} by now (${b.day.kind}).`);
   for (const [key, label] of [["five_hour", "5h"], ["seven_day", "week"], ["fable", "Fable"]]) {
     const w = b[key];
-    if (w && w.pace !== null && w.pace !== undefined) out.push(`  ${label}: ${w.used} % used, on pace for ${w.pace} % at the reset${w.mode !== w.used_mode ? ` (${w.used_mode} by % used, ${w.mode} by pace)` : ""}.`);
+    if (w && w.spare && w.mode !== w.used_mode) out.push(`  ${label}: ${w.used} % used, enough left until its reset (${w.used_mode} by % used, open because more is left than you are likely to use).`);
+    else if (w && w.pace !== null && w.pace !== undefined) out.push(`  ${label}: ${w.used} % used, on pace for ${w.pace} % at the reset${w.mode !== w.used_mode ? ` (${w.used_mode} by % used, ${w.mode} by pace)` : ""}.`);
   }
   out.push("", "Roles. Plan, build, review and final check follow the Fable mode, or the weekly mode once that is tight or worse and further along. Mechanical follows the weekly mode.");
+  if (b.roles) out.push(`Now: ${rolesText(b.roles, b.effort)}`);
   out.push(`  ${pad("mode", 10)}${ROLES.map((r) => pad(r, 12)).join("")}`);
   for (const m of MODES) out.push(`  ${pad(m, 10)}${ROLES.map((r) => pad(cfg.roles[m][r], 12)).join("")}`);
-  out.push("", "Subagent effort, picked by the same modes as the models.");
+  out.push("", "Subagent effort. A role on Fable uses the mode that picked its model. A role on any other model uses the weekly mode.");
   out.push(`  ${pad("mode", 10)}${ROLES.map((r) => pad(r, 12)).join("")}`);
   for (const m of MODES) out.push(`  ${pad(m, 10)}${ROLES.map((r) => pad(cfg.effort[m][r], 12)).join("")}`);
   const job = jobStatus();
   out.push("", `Background job: ${job}.`);
-  if (job.startsWith("on") && b.status !== "fresh") out.push(`  Warning: the job is on but the reading is not fresh. Check ${join(dir, "run.log")}, then re-run setup.`);
+  if (job.startsWith("on") && !off && b.status !== "fresh") out.push(`  Warning: the job is on but the reading is not fresh. Check ${join(dir, "run.log")}, then re-run setup.`);
   out.push(`Settings file: ${paths(dir).config}${cfg.raw ? "" : " (not written yet: all defaults; `config init` writes it out)"}.`);
   for (const p of cfg.problems) out.push(`  Problem: ${p}`);
   return out.join("\n");
@@ -304,12 +360,18 @@ export function applySettings(raw, pairs) {
     if (parts[0] === "roles") parts.shift();
     const allModes = (mode) => (mode === "*" || mode === "all" ? MODES : [mode]);
     const isMode = (mode) => MODES.includes(mode) || mode === "*" || mode === "all";
-    if (key === "delegate") {
+    if (key === "enabled") {
+      if (!ENABLED.includes(value)) throw new Error(`enabled must be ${ENABLED.join(" or ")}`);
+      next.enabled = value;
+    } else if (key === "delegate") {
       if (!DELEGATE.includes(value)) throw new Error(`delegate must be ${DELEGATE.join(", ")}`);
       next.delegate = value;
     } else if (key === "transcripts") {
       if (!TRANSCRIPTS.includes(value)) throw new Error(`transcripts must be ${TRANSCRIPTS.join(" or ")}`);
       next.transcripts = value;
+    } else if (key === "when_out") {
+      if (!WHEN_OUT.includes(value)) throw new Error(`when_out must be ${WHEN_OUT.join(", ")}`);
+      next.when_out = value;
     } else if (key === "pace") {
       if (!PACE.includes(value)) throw new Error(`pace must be ${PACE.join(" or ")}`);
       next.pace = value;
@@ -333,7 +395,7 @@ export function applySettings(raw, pairs) {
       next.roles = next.roles ?? {};
       for (const m of allModes(mode)) next.roles[m] = { ...(next.roles[m] ?? {}), [role]: value };
     } else {
-      throw new Error(`unknown setting "${key}". Use thresholds.steady|tight|out, <mode>.<role> (mode ${MODES.join("/")} or all), effort.<mode>.<role>, delegate, pace or transcripts`);
+      throw new Error(`unknown setting "${key}". Use thresholds.steady|tight|out, <mode>.<role> (mode ${MODES.join("/")} or all), effort.<mode>.<role>, enabled, delegate, pace, transcripts or when_out`);
     }
   }
   // Problems that were there before are dropped when the file is written out: only new ones stop it.
@@ -360,8 +422,17 @@ async function main(argv) {
 
   switch (cmd) {
     case "hook":
+      only();
       console.log(hook(dir));
       return 0;
+
+    case "agent-hook": {
+      only();
+      // One JSON line with the Budget line as context for the model, or nothing at all.
+      const text = agentHook(dir);
+      if (text) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } }));
+      return 0;
+    }
 
     case "check": {
       only();
@@ -371,6 +442,11 @@ async function main(argv) {
         if (dirname(SELF) !== join(dir, "bin")) syncJobScripts(dir, dirname(SELF));
       } catch {}
       try {
+        // Switched off: no check, just the off line.
+        if (isOff(dir)) {
+          console.log(OFF_LINE);
+          return 0;
+        }
         const p = paths(dir);
         if (lockHeld(p.lock)) await waitForLock(p.lock, 35_000);
         const r = await refresh(dir);
@@ -391,6 +467,14 @@ async function main(argv) {
       // --quiet is the background run (the hook's spawn and the job): only it may scan transcripts.
       const r = await refresh(dir, { force: flag("--force"), scan: flag("--quiet") });
       const stamp = new Date().toISOString();
+      if (r.off) {
+        // Switched off: a plain refresh does nothing. With --force it checks as usual, and the line is the off line.
+        if (!flag("--quiet")) {
+          console.error("The model budget is off (config set enabled=on turns it on).");
+          console.log(r.budget.line);
+        }
+        return 0;
+      }
       if (flag("--quiet")) {
         if (r.ran) console.log(`${stamp} ${r.ok ? "ok" : `failed: ${r.error}`}`);
       } else {
@@ -411,8 +495,8 @@ async function main(argv) {
       if (sub !== "set" && rest.length > 1) throw new Error(`unexpected argument "${rest[1]}" for config ${sub}`);
       if (sub === "set" && rest.slice(1).some((a) => !a.includes("="))) throw new Error(`config set takes only KEY=VALUE pairs, not "${rest.slice(1).find((a) => !a.includes("="))}"`);
       if (sub === "show") {
-        const { thresholds, roles, effort, delegate, pace, transcripts, problems } = loadConfig(dir);
-        console.log(JSON.stringify({ thresholds, delegate, pace, transcripts, roles, effort, problems }, null, 2));
+        const { enabled, thresholds, roles, effort, delegate, pace, transcripts, when_out, problems } = loadConfig(dir);
+        console.log(JSON.stringify({ enabled, thresholds, delegate, pace, transcripts, when_out, roles, effort, problems }, null, 2));
         return 0;
       }
       if (sub === "init") {
@@ -474,7 +558,7 @@ async function main(argv) {
     }
 
     default:
-      throw new Error(`unknown command "${cmd}" (use check, hook, refresh, show, config, job, uninstall)`);
+      throw new Error(`unknown command "${cmd}" (use check, hook, agent-hook, refresh, show, config, job, uninstall)`);
   }
 }
 
@@ -495,6 +579,7 @@ if (isMain) {
         console.log(SAFE_FALLBACK);
         process.exit(0);
       }
+      if (argv[0] === "agent-hook") process.exit(0); // never fail a tool call
       console.error(`model-budget: ${e instanceof Error ? e.message : String(e)}`);
       process.exit(1);
     },

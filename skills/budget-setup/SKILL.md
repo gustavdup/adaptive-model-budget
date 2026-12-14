@@ -1,6 +1,6 @@
 ---
 name: budget-setup
-description: Set up or change the model budget (thresholds, model and effort per role, pace, transcript scan, delegation, optional background job). Run by the user as a slash command.
+description: Set up or change the model budget (on or off, thresholds, model and effort per role, pace, transcript scan, delegation, what to do when a limit is nearly out, optional background job). Run by the user as a slash command.
 disable-model-invocation: true
 allowed-tools:
   - Bash(node /*/agent-budget/scripts/budget.mjs show)
@@ -26,6 +26,7 @@ The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.m
 ## Steps
 
 1. Run `budget show` and show the user the output. It has the thresholds, pace, the model and effort tables, and whether the background job is on. On a first run these are the defaults.
+   - If it says "Model budget: off", ask first whether to turn it on again (`budget config set enabled=on`). If the user wants it off, stop there. `config set enabled=off` switches it off at any time.
 
 2. Ask with AskUserQuestion, one question per item, as multiple choice:
    - **Models.** "Keep these models?" The options are: keep, change some, or all Opus (no Fable). If they want changes, ask which mode and role in plain words. Then build `<mode>.<role>=<model>` pairs. The modes are open, steady, tight, out and exhausted, or `all` for all. The roles are plan, build, review, final_check and mechanical.
@@ -37,6 +38,7 @@ The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.m
      - `bigger` (the default): a review subagent for medium tasks, and for large ones planning on the plan model too.
      - `always`: every task.
      - `spawn_only`: only when spawning anyway.
+   - **When a limit is nearly out.** "A large task comes in while the 5h or weekly limit is nearly out. What should Claude do?" The options are: ask me (the default, `when_out=ask`: one question, go on lean or wait for the reset), go on lean without asking (`when_out=lean`), or do not start it (`when_out=wait`: Claude says when the limit resets). Small and medium tasks always go on.
    - **Background job.** "Check usage every 15 minutes in the background, even with no session open?" The options are: no (the default) and yes. Say what each means:
      - With no, the reading refreshes while you work, and after a long break the first prompt shows the fallback until the new reading arrives a few seconds later.
      - With yes, a launchd job (macOS) or a cron line (Linux) is installed.
