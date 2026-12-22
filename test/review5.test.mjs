@@ -3,12 +3,7 @@
 // failures after a long break, and failures in a row shown at any age.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeEnv, tempDir } from "./safe-env.mjs";
-import { spawnSync } from "node:child_process";
-import { writeFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { BLOCKS, WEEK_MS, emptyHistory, recordReading } from "../skills/agent-budget/scripts/history.mjs";
+import { WEEK_MS, recordReading } from "../skills/agent-budget/scripts/history.mjs";
 import { buildBudget, holdDrops, parseLimits, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 
 process.env.TZ = "UTC";
@@ -21,13 +16,10 @@ const sum = (a) => a.reduce((s, x) => s + x, 0);
 const RESET = Date.parse("2026-11-19T04:00:00Z");
 const NEXT = RESET + WEEK_MS;
 const NOW = RESET + 3 * D;
-const SCRIPT = join(fileURLToPath(new URL("../skills/agent-budget/scripts/", import.meta.url)), "budget.mjs");
-const cli = (dir, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: safeEnv(dir) });
 const win = (used, resetMs) => ({ used, resets_at: iso(resetMs) });
 const limits = (over = {}) => ({ version: 1, fetched_at: iso(NOW - 2 * MIN), fable_fetched_at: iso(NOW - 2 * MIN), five_hour: win(20, NOW + 2 * H), seven_day: win(10, NEXT), fable: win(10, NEXT), last_error: null, ...over });
 const cfg = resolveConfig(null);
 const read = (h, at, used, reset = NEXT) => recordReading(h, { at: iso(at), used, resets_at: iso(reset) }, UTC);
-const week = () => ({ v: new Array(BLOCKS).fill(1), c: new Array(BLOCKS).fill(1) });
 
 test("a stale fallback keeps the step that pace had added", () => {
   // The fresh line had week 60 % tight by pace; the reading is now 50 minutes old.
