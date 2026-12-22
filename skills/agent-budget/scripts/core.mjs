@@ -591,12 +591,13 @@ export function longUntil(mins) {
   return h % 24 ? `${d} d ${h % 24} h` : `${d} d`;
 }
 
-function windowText(label, w, withReset) {
+/** `withPace` false leaves out the "on pace for N%" note: the last thing fitLine gives up. */
+function windowText(label, w, withReset, withPace = true) {
   if (!w) return `${label} n/a`;
   const notes = [];
   // Say why only when the mode is not the one the % used gives, so the line stays short.
   if (w.spare && w.mode !== w.used_mode) notes.push("enough left");
-  else if (w.pace !== null && w.pace !== undefined && w.mode !== w.used_mode) notes.push(`on pace for ${w.pace}%`);
+  else if (withPace && w.pace !== null && w.pace !== undefined && w.mode !== w.used_mode) notes.push(`on pace for ${w.pace}%`);
   if (withReset && w.resets_in_min > 0) notes.push(`resets in ${shortUntil(w.resets_in_min)}`);
   return `${label} ${w.used}% ${w.mode}${notes.length ? ` (${notes.join(", ")})` : ""}`;
 }
@@ -681,15 +682,37 @@ function whenOutText(whenOut) {
 }
 
 /**
+ * The pause sentence for the 5h window, or null. `pause` is extra.pause from pause.onHook; `used` and
+ * `mins` are the line's own 5h % and minutes to its reset, so the sentence matches the head.
+ * - limit_auto_pause off, or a stored no: none (the 5h advice stays).
+ * - Not flagged by the two-reading rule, the reset within NEAR_RESET_MIN, or 100 % reached: none.
+ * - on, or a stored yes: "on". ask with no answer yet: "ask".
+ * A bad slice shows nothing: it must never break the line.
+ */
+function pauseFor(cfg, pause, used, mins) {
+  if (cfg.limit_auto_pause === "off" || !isObj(pause) || pause.flagged !== true) return null;
+  if (!Number.isInteger(used) || used < 0 || used >= 100 || !(mins > NEAR_RESET_MIN)) return null;
+  if (typeof pause.wake !== "string" || !/^\d{1,2}:\d{2}$/.test(pause.wake)) return null;
+  if (pause.answer === "no") return null;
+  if (cfg.limit_auto_pause === "on" || pause.answer === "yes") return { kind: "on", text: SENTENCES.pauseOn(used, pause.wake) };
+  if (cfg.limit_auto_pause === "ask" && (pause.answer === null || pause.answer === undefined)) return { kind: "ask", text: SENTENCES.pauseAsk(used, pause.wake) };
+  return null;
+}
+
+/**
  * The roles, the effort and the sentences after them, from the three modes. `five` is the 5h window's
- * { mode, mins } (mins to its reset), or null. Shared by the fresh line and the fallback.
+ * { mode, mins, pausing } (mins to its reset; pausing from pauseFor), or null. Shared by the fresh
+ * line and the fallback.
  * - floor: the 5h floor for the effort rows and the mechanical model.
  * - blocked: the 5h limit (reset not near) or the weekly limit is nearly out or reached. Then the
  *   when_out sentence says what to do with a large task.
  * - hard: room to spend more on a hard task (a fresh reading, week open or steady, 5h not out, no floor).
  * - down: the top model is being saved, so a session that runs on it is the big spender.
  * - care: what needs care now (the 5h advice and the when_out sentence, without the times). The agent
- *   hook gives the line again when it changes. "" when nothing does.
+ *   hook gives the line again when it changes. "" when nothing does. A pause adds its state
+ *   ("pause-ask" or "pause-on", never the % or the time), so a yes brings a fresh update.
+ * - The pause sentence takes the place of the 5h advice, and the when_out sentence is left out while
+ *   it shows: one question at a time.
  */
 function rolePlan(cfg, fableMode, weeklyMode, five, blind = false) {
   const at = (m) => MODES.indexOf(m ?? "open");
@@ -702,9 +725,10 @@ function rolePlan(cfg, fableMode, weeklyMode, five, blind = false) {
   const stop = fiveMode === "exhausted";
   const fiveOut = at(fiveMode) >= at("out");
   const blocked = (fiveOut && !near) || at(weeklyMode) >= at("out");
-  const advice = adviceText(fiveMode, mins);
+  const pausing = five?.pausing ?? null;
+  const advice = pausing ? pausing.text : adviceText(fiveMode, mins);
   // A limit that is reached leaves nothing to choose: the question is only for one that is nearly out.
-  const ask = blocked && !stop && weeklyMode !== "exhausted" ? whenOutText(cfg.when_out) : "";
+  const ask = blocked && !stop && !pausing && weeklyMode !== "exhausted" ? whenOutText(cfg.when_out) : "";
   return {
     roles,
     effort,
@@ -715,7 +739,7 @@ function rolePlan(cfg, fableMode, weeklyMode, five, blind = false) {
     down: !stop && !(fiveOut && near) && at(fableRoleMode(fableMode, weeklyMode)) >= at("tight") ? DOWN_TEXT : "",
     advice,
     ask,
-    care: advice || ask ? `${fiveMode ?? ""}/${near ? "near" : "far"}/${ask}` : "",
+    care: advice || ask ? `${fiveMode ?? ""}/${near ? "near" : "far"}/${ask}${pausing ? `/pause-${pausing.kind}` : ""}` : "",
   };
 }
 
@@ -724,26 +748,26 @@ function rolePlan(cfg, fableMode, weeklyMode, five, blind = false) {
  * FIT_DROP order: the others note, the hard task note, the fan-out sentence, the session model note,
  * the day note, the text of a failed check (`note`, which sits inside `head` or `age`), the context
  * nudge. Then the delegate sentence takes its short form: it is never left out, because a line
- * without it means "no delegation" to the skill. Last, the "on pace for N%" notes in the head go.
- * Never dropped: the roles, the 5h advice or pause sentence, the resume sentence, the when_out
- * sentence and the tell sentence. The target leaves room for the agent hook's longer first words.
+ * without it means "no delegation" to the skill. Last, the head without its "on pace for N%" notes
+ * (`bareHead`) takes the place of the head.
+ * Never dropped: the roles, the 5h advice or pause sentence (it sits in p.advice), the resume
+ * sentence, the when_out sentence and the tell sentence. The target leaves room for the agent hook's
+ * longer first words.
  *
- * `slots` holds the 1.4.0 sentences ({ others, fanout, pause, resume, nudge }), each "" when it does
- * not show. Returns { line, said }: said.nudge and said.resume are true only when that sentence is on
+ * `slots` holds the 1.4.0 sentences ({ others, fanout, resume, nudge }), each "" when it does not
+ * show. Returns { line, said }: said.nudge and said.resume are true only when that sentence is on
  * the final line.
  */
 export const FIT_LINE = MAX_LINE - 8;
 export const FIT_DROP = Object.freeze(["others", "hard", "fanout", "down", "day", "note", "nudge", "delegate", "pace"]);
-function fitLine(head, day, age, p, tell, note = "", slots = {}) {
-  const s = { others: "", fanout: "", pause: "", resume: "", nudge: "", ...slots };
-  const drop = { others: s.others, hard: p.hard, fanout: s.fanout, down: p.down, day, note, nudge: s.nudge, delegate: p.delegate, pace: true };
+function fitLine(head, day, age, p, tell, note = "", slots = {}, bareHead = head) {
+  const s = { others: "", fanout: "", resume: "", nudge: "", ...slots };
+  const drop = { others: s.others, hard: p.hard, fanout: s.fanout, down: p.down, day, note, nudge: s.nudge, delegate: p.delegate, pace: head };
   const cut = (t) => (note && !drop.note ? t.replace(note, "") : t);
-  // The pace-note strip ("pace") is a no-op until W1.1 builds it.
-  const build = () => `${cut(head)}${drop.day}${cut(age)} ${rolesText(p.roles, p.effort)}${drop.delegate}${drop.fanout}${drop.others}${drop.hard}${drop.down}${p.advice}${s.pause}${s.resume}${p.ask}${drop.nudge}${tell}`;
+  const build = () => `${cut(drop.pace)}${drop.day}${cut(age)} ${rolesText(p.roles, p.effort)}${drop.delegate}${drop.fanout}${drop.others}${drop.hard}${drop.down}${p.advice}${s.resume}${p.ask}${drop.nudge}${tell}`;
   for (const k of FIT_DROP) {
     if (build().length <= FIT_LINE) break;
-    if (k === "pace") continue;
-    drop[k] = k === "delegate" ? p.delegateShort : "";
+    drop[k] = k === "delegate" ? p.delegateShort : k === "pace" ? bareHead : "";
   }
   return { line: clean(build()), said: { nudge: Boolean(drop.nudge), resume: Boolean(s.resume) } };
 }
@@ -779,17 +803,22 @@ const FAIL_STREAK_NEWS_MS = 60 * 60_000;
 /** The error text in the line is cut to this, so the instruction after it is never cut off. */
 const FAIL_TEXT_MAX = 80;
 
+/** Three or more failures in a row are news at any age: a user who prompts rarely must still hear of a broken check. */
+const FAIL_ANY_AGE = 3;
+
 /**
- * The failed-check note for the line. One failure shows while it is under 10 minutes old. Two or more
- * in a row always show, with the instruction to tell the user, until a check works again.
+ * The failed-check note for the line, until a check works again. One failure shows while it is under
+ * 10 minutes old, two in a row while the last is under an hour old, three or more at any age. Two or
+ * more carry the instruction to tell the user. Over an hour old, the note says how old.
  */
 function failureText(limits, nowMs) {
   const err = limits?.last_error;
   if (!err || Date.parse(err.at) < Date.parse(limits.fetched_at ?? 0)) return { note: "", failing: false };
   const count = err.count ?? 1;
-  const age = ageMs(err.at, nowMs);
-  if (age > (count >= 2 ? FAIL_STREAK_NEWS_MS : FAIL_NEWS_MS)) return { note: "", failing: false };
-  const what = count >= 2 ? `the last ${count} checks failed` : "last check failed";
+  const age = Math.max(0, ageMs(err.at, nowMs));
+  if (count < FAIL_ANY_AGE && age > (count >= 2 ? FAIL_STREAK_NEWS_MS : FAIL_NEWS_MS)) return { note: "", failing: false };
+  const ago = age > FAIL_STREAK_NEWS_MS ? ` (newest ${longUntil(Math.round(age / 60_000))} ago)` : "";
+  const what = count >= 2 ? `the last ${count} checks failed${ago}` : "last check failed";
   const msg = err.message.length > FAIL_TEXT_MAX ? `${err.message.slice(0, FAIL_TEXT_MAX - 1)}…` : err.message;
   return { note: `; ${what}: ${msg}`, failing: count >= 2 };
 }
@@ -805,17 +834,47 @@ export const isoSeconds = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/
 /** No sentence said: what `said` holds when the line carries neither the nudge nor the resume sentence. */
 const SAID_NONE = Object.freeze({ nudge: false, resume: false });
 
+const isCount = (v) => typeof v === "number" && Number.isFinite(v);
+
 /**
- * The 1.4.0 sentences for the line, from `extra` (section 4.7 of the 1.4.0 plan). Every module adds
- * its own slice; callers pass what they have, and an absent slot shows nothing:
- * - extra.slotsFor: ({ used, resetsInMin, mode, cap }) => N | null, from costs.onHook.
- * - extra.others: { sessions, agents } | null, from sessions.onHook.
- * - extra.pause: { flagged, used, wake, answer, deniedAny, resumeDue }, from pause.onHook.
- * - extra.context: { used, due } | null, from records.onHook.
- * W0.1 keeps every slot empty, so the line is as in 1.3.0. W1.1 fills them.
+ * The 1.4.0 sentences for the line that do not depend on the windows, from `extra` (section 4.7 of
+ * the 1.4.0 plan). Every module adds its own slice; callers pass what they have, and an absent or bad
+ * slot shows nothing. The fan-out sentence (fanoutText) and the pause sentence (pauseFor) need the
+ * windows, so buildBudget adds them.
+ * - extra.others: { sessions, agents } | null, from sessions.onHook. Never part of `care`.
+ * - extra.pause.resumeDue: true for the first prompt after a reset in which agents were denied.
+ * - extra.context: { used, due } | null, from records.onHook. Only with records on.
  */
 function extraSlots(cfg, extra) {
-  return { others: "", fanout: "", pause: "", resume: "", nudge: "" };
+  const out = { others: "", fanout: "", resume: "", nudge: "" };
+  const o = extra.others;
+  if (isObj(o) && isCount(o.sessions) && o.sessions >= 1) out.others = SENTENCES.others(o.sessions, isCount(o.agents) ? o.agents : 0);
+  if (isObj(extra.pause) && extra.pause.resumeDue === true) out.resume = SENTENCES.resume();
+  const c = extra.context;
+  // Capped at 99, so the sentence keeps its 44 characters.
+  if (cfg.records === "on" && isObj(c) && c.due === true && isCount(c.used)) out.nudge = SENTENCES.nudge(Math.min(99, Math.max(0, Math.round(c.used))));
+  return out;
+}
+
+/**
+ * The fan-out sentence: only with a fresh reading, the 5h and weekly windows open or steady, no 5h
+ * advice or pause sentence, and N of 2 or more. `slotsFor` comes from costs.onHook; anything but a
+ * whole number from 2 (cut to the fanout setting) shows nothing, and a throw is caught.
+ */
+function fanoutText(cfg, slotsFor, five, week, p) {
+  if (typeof slotsFor !== "function" || !five || p.advice) return "";
+  const calm = (w) => !w || ["open", "steady"].includes(w.mode);
+  if (!["open", "steady"].includes(five.mode) || !calm(week)) return "";
+  const cap = Math.min(cfg.fanout ?? DEFAULT_FANOUT, FANOUT_MAX);
+  let n;
+  try {
+    n = slotsFor({ used: five.used, resetsInMin: five.resets_in_min, mode: five.mode, cap });
+  } catch {
+    return "";
+  }
+  if (!Number.isInteger(n) || n < 2) return "";
+  const slots = Math.min(n, cap);
+  return slots >= 2 ? SENTENCES.fanout(slots) : "";
 }
 
 /**
@@ -853,7 +912,9 @@ export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
     const fableMode = tighterMode("steady", modeOf("fable"));
     const weeklyMode = tighterMode("open", modeOf("seven_day"));
     const fiveMode = modeOf("five_hour");
-    const five = fiveMode ? { mode: fiveMode, mins: Math.round((Date.parse(still("five_hour").resets_at) - nowMs) / 60_000) } : null;
+    const fiveMins = fiveMode ? Math.round((Date.parse(still("five_hour").resets_at) - nowMs) / 60_000) : 0;
+    // An approved pause holds in the gate whatever the reading's age, so the line says so too.
+    const five = fiveMode ? { mode: fiveMode, mins: fiveMins, pausing: pauseFor(cfg, extra?.pause, Math.round(still("five_hour").used), fiveMins) } : null;
     // No fresh reading: never the hard-task note, which spends more.
     const p = rolePlan(cfg, fableMode, weeklyMode, five, true);
     const seen = [["five_hour", "5h"], ["seven_day", "week"], ["fable", "Fable"]].filter(([k]) => still(k)).map(([k, label]) => `${label} ${Math.round(still(k).used)}%`);
@@ -902,11 +963,13 @@ export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
   // (they are the same with "all Opus", for example).
   const sameFableRow = (t) => FABLE_ROLES.every((r) => t.open[r] === t.steady[r]);
   if (openSteady(fable) && sameFableRow(cfg.roles) && sameFableRow(cfg.effort ?? DEFAULT_EFFORT)) undo(fable);
-  const p = rolePlan(cfg, fable?.mode ?? null, seven_day?.mode ?? null, five_hour ? { mode: five_hour.mode, mins: five_hour.resets_in_min } : null);
+  const pausing = five_hour ? pauseFor(cfg, extra?.pause, five_hour.used, five_hour.resets_in_min) : null;
+  const p = rolePlan(cfg, fable?.mode ?? null, seven_day?.mode ?? null, five_hour ? { mode: five_hour.mode, mins: five_hour.resets_in_min, pausing } : null);
+  slots.fanout = fanoutText(cfg, extra?.slotsFor, five_hour, seven_day, p);
   const ageMin = Math.round(ageMs(limits.fetched_at, nowMs) / 60_000);
   const age = ageMs(limits.fetched_at, nowMs) > REFRESH_AFTER_MS ? ` Reading ${ageMin} min old${fail.note}.` : "";
-  const head = `Budget: ${windowText("5h", five_hour, true)} · ${windowText("week", seven_day, true)} · ${windowText("Fable", fable, false)}.`;
-  const { line, said } = fitLine(head, dayText(day), age, p, tellText(cfg.problems, Boolean(age) && fail.failing), fail.note, slots);
+  const headOf = (withPace) => `Budget: ${windowText("5h", five_hour, true, withPace)} · ${windowText("week", seven_day, true, withPace)} · ${windowText("Fable", fable, false, withPace)}.`;
+  const { line, said } = fitLine(headOf(true), dayText(day), age, p, tellText(cfg.problems, Boolean(age) && fail.failing), fail.note, slots, headOf(false));
   return { ...base, five_hour, seven_day, fable, pace_source: pattern ? pattern.source : paceOn ? "straight line" : "off", day, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line, said };
 }
 
