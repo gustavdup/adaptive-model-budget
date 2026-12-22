@@ -1,12 +1,16 @@
 {
-  "description": "Adds the model-budget Budget line to every prompt. Prints the last reading at once and refreshes it in the background when it is over 15 minutes old. After a subagent call, gives the line again when a limit needs care. The 1.4.0 hooks track subagents, pause them near the 5h limit and help after a compaction; each fails open.",
+  "description": "Adds the model-budget Budget line to every prompt. Prints the last reading at once and refreshes it in the background when it is over 15 minutes old. After a subagent call, gives the line again when a limit needs care. The other hooks track subagents and sessions, pause subagents near the 5h limit and help after a compaction. Every hook runs node directly and fails open.",
   "hooks": {
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs\" hook 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs",
+              "hook"
+            ],
             "timeout": 5
           }
         ]
@@ -18,7 +22,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs\" agent-hook 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs",
+              "agent-hook"
+            ],
             "timeout": 5
           }
         ]
@@ -30,7 +38,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/gate.mjs\" 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/gate.mjs"
+            ],
             "timeout": 3
           }
         ]
@@ -41,7 +52,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" agent-start 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs",
+              "agent-start"
+            ],
             "timeout": 3
           }
         ]
@@ -52,7 +67,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" agent-stop 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs",
+              "agent-stop"
+            ],
             "timeout": 30,
             "async": true
           }
@@ -65,7 +84,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" session-start 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs",
+              "session-start"
+            ],
             "timeout": 5
           }
         ]
@@ -77,7 +100,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" pre-compact 2>/dev/null || true",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs",
+              "pre-compact"
+            ],
             "timeout": 5
           }
         ]
