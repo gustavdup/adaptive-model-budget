@@ -471,8 +471,13 @@ export function showText(dir, nowMs = Date.now()) {
 
 /** Apply KEY=VALUE pairs to a raw config. Throws with a clear message on a bad key or value. */
 export function applySettings(raw, pairs) {
-  const before = new Set(resolveConfig(raw ?? {}).problems);
-  const next = structuredClone(raw ?? {});
+  // A file that is not a JSON object (an array, a string) has no settings to keep: start empty.
+  const base = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const before = new Set(resolveConfig(base).problems);
+  const next = structuredClone(base);
+  // One check per setting path, the last pair for a path wins: after the merge, each must be in effect.
+  const checks = new Map();
+  const expect = (path, value, pair) => checks.set(path.join("."), { path, value, pair });
   for (const pair of pairs) {
     const eq = pair.indexOf("=");
     if (eq < 1) throw new Error(`"${pair}" is not KEY=VALUE`);
@@ -485,32 +490,41 @@ export function applySettings(raw, pairs) {
     if (key === "enabled") {
       if (!ENABLED.includes(value)) throw new Error(`enabled must be ${ENABLED.join(" or ")}`);
       next.enabled = value;
+      expect(["enabled"], value, pair);
     } else if (key === "delegate") {
       if (!DELEGATE.includes(value)) throw new Error(`delegate must be ${DELEGATE.join(", ")}`);
       next.delegate = value;
+      expect(["delegate"], value, pair);
     } else if (key === "transcripts") {
       if (!TRANSCRIPTS.includes(value)) throw new Error(`transcripts must be ${TRANSCRIPTS.join(" or ")}`);
       next.transcripts = value;
+      expect(["transcripts"], value, pair);
     } else if (key === "when_out") {
       if (!WHEN_OUT.includes(value)) throw new Error(`when_out must be ${WHEN_OUT.join(", ")}`);
       next.when_out = value;
+      expect(["when_out"], value, pair);
     } else if (key === "pace") {
       if (!PACE.includes(value)) throw new Error(`pace must be ${PACE.join(" or ")}`);
       next.pace = value;
+      expect(["pace"], value, pair);
     } else if (key === "fanout") {
       const n = Number(value);
       if (!/^\d+$/.test(value) || n < FANOUT_MIN || n > FANOUT_MAX) throw new Error(`fanout must be a whole number from ${FANOUT_MIN} to ${FANOUT_MAX}`);
       next.fanout = n;
+      expect(["fanout"], n, pair);
     } else if (key === "limit_auto_pause") {
       if (!LIMIT_AUTO_PAUSE.includes(value)) throw new Error(`limit_auto_pause must be ${LIMIT_AUTO_PAUSE.join(", ")}`);
       next.limit_auto_pause = value;
+      expect(["limit_auto_pause"], value, pair);
     } else if (key === "limit_auto_pause_at") {
       const n = Number(value);
       if (!/^\d+$/.test(value) || n < PAUSE_AT_MIN || n > PAUSE_AT_MAX) throw new Error(`limit_auto_pause_at must be a whole number from ${PAUSE_AT_MIN} to ${PAUSE_AT_MAX}`);
       next.limit_auto_pause_at = n;
+      expect(["limit_auto_pause_at"], n, pair);
     } else if (key === "records") {
       if (!RECORDS.includes(value)) throw new Error(`records must be ${RECORDS.join(" or ")}`);
       next.records = value;
+      expect(["records"], value, pair);
     } else if (parts[0] === "effort") {
       if (parts.length !== 3) throw new Error(`${key}: use effort.<mode>.<role>, for example effort.all.build=high`);
       const [, mode, role] = parts;
@@ -518,25 +532,39 @@ export function applySettings(raw, pairs) {
       if (!ROLES.includes(role)) throw new Error(`${key}: role must be ${ROLES.join(", ")}`);
       if (!EFFORTS.includes(value)) throw new Error(`${key}: effort must be ${EFFORTS.join(", ")}`);
       next.effort = next.effort ?? {};
-      for (const m of allModes(mode)) next.effort[m] = { ...(next.effort[m] ?? {}), [role]: value };
+      for (const m of allModes(mode)) {
+        next.effort[m] = { ...(next.effort[m] ?? {}), [role]: value };
+        expect(["effort", m, role], value, pair);
+      }
     } else if (parts[0] === "thresholds" && parts.length === 2) {
       const n = Number(value);
       if (!["steady", "tight", "out"].includes(parts[1])) throw new Error(`${key}: use thresholds.steady, thresholds.tight or thresholds.out`);
       if (!Number.isInteger(n) || n < 1 || n > 99) throw new Error(`${key} must be a whole number from 1 to 99`);
       next.thresholds = { ...(next.thresholds ?? {}), [parts[1]]: n };
+      expect(["thresholds", parts[1]], n, pair);
     } else if (parts.length === 2 && isMode(parts[0])) {
       const [mode, role] = parts;
       if (!ROLES.includes(role)) throw new Error(`${key}: role must be ${ROLES.join(", ")}`);
       if (!validModel(role, value)) throw new Error(`${key}: model must be ${role === "final_check" ? "fable, opus, sonnet, haiku or none" : "fable, opus, sonnet or haiku"}`);
       next.roles = next.roles ?? {};
-      for (const m of allModes(mode)) next.roles[m] = { ...(next.roles[m] ?? {}), [role]: value };
+      for (const m of allModes(mode)) {
+        next.roles[m] = { ...(next.roles[m] ?? {}), [role]: value };
+        expect(["roles", m, role], value, pair);
+      }
     } else {
       throw new Error(`unknown setting "${key}". Use thresholds.steady|tight|out, <mode>.<role> (mode ${MODES.join("/")} or all), effort.<mode>.<role>, enabled, delegate, pace, transcripts, when_out, fanout, limit_auto_pause, limit_auto_pause_at or records`);
     }
   }
   // Problems that were there before are dropped when the file is written out: only new ones stop it.
-  const problems = resolveConfig(next).problems.filter((p) => !before.has(p));
+  const resolved = resolveConfig(next);
+  const problems = resolved.problems.filter((p) => !before.has(p));
   if (problems.length) throw new Error(problems.join("; "));
+  // An old problem can still undo a new pair (thresholds that do not rise put all three back to the
+  // defaults). Then the pair would be dropped without a word: refuse, so nothing is written.
+  for (const { path, value, pair } of checks.values()) {
+    const got = path.reduce((o, k) => (o && typeof o === "object" ? o[k] : undefined), resolved);
+    if (got !== value) throw new Error(`"${pair}" would not take effect${resolved.problems.length ? ` (${resolved.problems.join("; ")})` : ""}. Nothing was saved: fix that first, or run config reset`);
+  }
   return next;
 }
 
