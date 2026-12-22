@@ -1,11 +1,17 @@
 // Every CLI run in the tests uses this environment, so no test can touch a real job or real files:
-// - HOME is an empty temp folder, so no real launchd plist (or ~/.config, or ~/.claude) is found;
+// - HOME is an empty temp folder, so no real launchd plist (or ~/.config, or ~/.claude) is found.
+//   On Windows homedir() ignores HOME, so USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA and LOCALAPPDATA
+//   point into the same temp folder;
 // - PATH is an empty temp folder, so no real `crontab` can run, wherever node is installed
-//   (node itself is started by its absolute path);
+//   (node itself is started by its absolute path). Any other-case key (`Path` on Windows) is removed;
+// - MODEL_BUDGET_NO_JOB=1, so job.mjs starts no process at all. On Windows an empty PATH does not
+//   hide system tools, so this is the real guard. Tests that drive the fake crontab clear it on purpose;
 // - CLAUDE_CONFIG_DIR points into the temp HOME, so no real transcripts are read.
-import { mkdtempSync, rmSync } from "node:fs";
+// Importing this file has no side effects beyond cleaning up its own temp folders on exit.
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
+import assert from "node:assert/strict";
 
 const made = [];
 process.on("exit", () => {
@@ -22,5 +28,36 @@ export function tempDir(prefix = "model-budget-test-") {
 export function safeEnv(dir, extra = {}) {
   const home = tempDir("model-budget-home-");
   const path = tempDir("model-budget-path-");
-  return { ...process.env, HOME: home, PATH: path, CLAUDE_CONFIG_DIR: join(home, ".claude"), MODEL_BUDGET_DIR: dir, MODEL_BUDGET_CLAUDE: "/nonexistent/claude", ...extra };
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH" && k !== "PATH") delete env[k];
+  const root = parse(home).root;
+  return {
+    ...env,
+    HOME: home,
+    USERPROFILE: home,
+    HOMEDRIVE: root.replace(/[\\/]+$/, ""),
+    HOMEPATH: home.slice(root.length - 1),
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    PATH: path,
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    MODEL_BUDGET_DIR: dir,
+    MODEL_BUDGET_CLAUDE: "/nonexistent/claude",
+    MODEL_BUDGET_NO_JOB: "1",
+    ...extra,
+  };
+}
+
+/** True where file modes mean little (Windows), so mode asserts are skipped there. */
+export const NO_MODES = process.platform === "win32";
+
+/** Asserts a file's permission bits (`mode & 0o777`). Skipped on Windows, where modes mean little. */
+export function assertMode(file, mode, message) {
+  if (NO_MODES) return;
+  assert.equal(statSync(file).mode & 0o777, mode, message);
+}
+
+/** The options for a test that cannot run on Windows: `test(name, winSkip(reason), fn)`. */
+export function winSkip(reason) {
+  return { skip: process.platform === "win32" ? reason : false };
 }
