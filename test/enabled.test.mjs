@@ -159,6 +159,24 @@ test("the CLI: off, then hook, check, agent-hook, show and refresh; on again res
   assert.match(h2.stdout, /^Budget: no usage reading yet\. Fallback: /);
 });
 
+test("with the budget off, every hook command exits 0, stamps no session and prints only the off line for hook", () => {
+  const dir = tmp();
+  switchOff(dir);
+  holdLock(dir);
+  const input = '{"session_id":"s1","agent_id":"a1","cwd":"/tmp","tool_response":{"status":"completed","agentId":"a1"}}';
+  for (const cmd of ["hook", "agent-hook", "agent-start", "agent-stop", "session-start", "pre-compact"]) {
+    const r = spawnSync(process.execPath, [SCRIPT, cmd], { encoding: "utf8", env: safeEnv(dir), input });
+    assert.equal(r.status, 0, cmd);
+    assert.equal(r.stdout, cmd === "hook" ? `${OFF_LINE}\n` : "", cmd);
+    assert.equal(r.stderr, "", cmd);
+  }
+  assert.equal(existsSync(join(dir, "sessions.json")), false, "no heartbeat while off");
+  assert.equal(existsSync(join(dir, "limits.json")), false, "no check ran");
+  // seen.json still notes that the hooks fire, for doctor: a local file, no network, no session data.
+  const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
+  assert.ok(seen.hook && seen["agent-stop"]);
+});
+
 test("SKILL.md tells the model what the off line means", () => {
   const skill = readFileSync(fileURLToPath(new URL("../skills/agent-budget/SKILL.md", import.meta.url)), "utf8");
   assert.ok(skill.includes("Budget: off"));

@@ -1,0 +1,369 @@
+// 1.4.0 CLI and hooks (W1.2): hook commands fail open on bad input, 2 MB stdin and an unwritable
+// config folder; each stamping command stamps the right event before its own work; ctx.others is built
+// for this session; hooks.json is the exec form through hook-entry.mjs; config set refuses a pair that
+// would not take effect (bug 4); show lists the new settings and the modules' lines.
+// Temp folders only; every child process runs under safeEnv. main() is never called in-process.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { HOOK_COMMANDS, MODULES, SAFE_FALLBACK, STAMP_EVENTS, applySettings, makeCtx, runHook, selfHashOf, showText, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
+import { fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
+import { safeEnv, tempDir } from "./safe-env.mjs";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const SCRIPTS = join(ROOT, "skills", "agent-budget", "scripts");
+const BUDGET = join(SCRIPTS, "budget.mjs");
+const ENTRY = join(SCRIPTS, "hook-entry.mjs");
+const tmp = () => realpathSync(tempDir());
+const run = (script, dir, args, input = "") => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: safeEnv(dir), cwd: tmp(), input, maxBuffer: 8 * 1024 * 1024 });
+
+const NOW = Date.now();
+const iso = (ms) => new Date(ms).toISOString();
+/** A fresh reading, so no hook starts a background refresh. */
+const fresh = () => ({ version: 1, fetched_at: iso(NOW - 60_000), five_hour: { used: 40, resets_at: iso(NOW + 100 * 60_000) }, seven_day: { used: 20, resets_at: iso(NOW + 3 * 86_400_000) }, fable: null, last_error: null });
+function freshDir() {
+  const dir = tmp();
+  writeFileSync(join(dir, "limits.json"), JSON.stringify(fresh()));
+  return dir;
+}
+const noSpawn = () => assert.fail("no background refresh with a fresh reading");
+
+// ---------- fail open ----------
+
+const BAD_INPUTS = ["not json", "", "null", "[1,2]", "42", '"text"', '{"session_id":5,"cwd":7,"agent_id":[],"tool_response":"x","tool_input":null}', '{"session_id":"s","cwd":"/nonexistent/folder/here","tool_response":{"status":{"x":1},"agentId":{}}}', "{".repeat(5000)];
+
+test("each hook command exits 0 on bad input, through budget.mjs and hook-entry.mjs", () => {
+  const dir = freshDir();
+  for (const cmd of HOOK_COMMANDS) {
+    for (const input of BAD_INPUTS) {
+      for (const script of [BUDGET, ENTRY]) {
+        const r = run(script, dir, [cmd], input);
+        const what = `${script.endsWith("hook-entry.mjs") ? "entry" : "budget"} ${cmd} ${JSON.stringify(input.slice(0, 30))}`;
+        assert.equal(r.status, 0, what);
+        assert.doesNotMatch(r.stdout + r.stderr, /not built|Error|model-budget:/, what);
+        if (cmd === "hook") assert.match(r.stdout, /^Budget: [^\n]*\n$/, what);
+      }
+    }
+  }
+});
+
+test("each hook command exits 0 with 2 MB of stdin (over the 1 MB cap: no input)", () => {
+  const dir = freshDir();
+  const big = `{"session_id":"s","pad":"${"a".repeat(2 * 1024 * 1024)}"}`;
+  for (const cmd of HOOK_COMMANDS) {
+    for (const script of [BUDGET, ENTRY]) {
+      // The child stops reading at the cap, so the parent may see EPIPE: only status and stdout count.
+      const r = run(script, dir, [cmd], big);
+      assert.equal(r.status, 0, `${script} ${cmd}`);
+      if (cmd === "hook") assert.match(r.stdout, /^Budget: [^\n]*\n$/);
+      else assert.equal(r.stdout, "", `${script} ${cmd}`);
+    }
+  }
+  // Over the cap means no input, so no session could be stamped.
+  assert.equal(existsSync(join(dir, "sessions.json")), false);
+});
+
+const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+test("each hook command exits 0 with an unwritable config folder", { skip: process.platform === "win32" ? "no file modes on Windows" : isRoot ? "root can write anywhere" : false }, (t) => {
+  const dir = freshDir();
+  chmodSync(dir, 0o500);
+  t.after(() => chmodSync(dir, 0o700));
+  for (const cmd of HOOK_COMMANDS) {
+    for (const script of [BUDGET, ENTRY]) {
+      const r = run(script, dir, [cmd], '{"session_id":"s1","agent_id":"a1","cwd":"/tmp","tool_response":{"status":"completed","agentId":"a1"}}');
+      assert.equal(r.status, 0, `${script} ${cmd}`);
+      if (cmd === "hook") assert.match(r.stdout, /^Budget: 5h 40% open/);
+      assert.doesNotMatch(r.stdout + r.stderr, /Error|EACCES|model-budget:/, `${script} ${cmd}`);
+    }
+  }
+});
+
+test("a hook command with an extra argument reads and writes nothing; hook still prints one line", () => {
+  const dir = tmp();
+  for (const cmd of HOOK_COMMANDS) {
+    const r = run(BUDGET, dir, [cmd, "x"], '{"session_id":"s1"}');
+    assert.equal(r.status, 0, cmd);
+    assert.equal(r.stdout, cmd === "hook" ? `${SAFE_FALLBACK}\n` : "", cmd);
+  }
+  assert.equal(existsSync(join(dir, "seen.json")), false, "refused before the seen stamp");
+});
+
+// ---------- seen.json ----------
+
+test("every hook command stamps seen.json, at most once per 10 minutes, with the version and folder", () => {
+  const dir = freshDir();
+  for (const cmd of HOOK_COMMANDS) assert.equal(run(BUDGET, dir, [cmd], "{}").status, 0);
+  const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
+  assert.deepEqual(Object.keys(seen).sort(), [...HOOK_COMMANDS].sort());
+  for (const cmd of HOOK_COMMANDS) {
+    assert.equal(seen[cmd].v, "1.4.0");
+    assert.equal(realpathSync(seen[cmd].dir), realpathSync(SCRIPTS));
+  }
+  const at = seen.hook.at;
+  run(BUDGET, dir, ["hook"], "{}");
+  assert.equal(JSON.parse(readFileSync(join(dir, "seen.json"), "utf8")).hook.at, at, "not again within 10 minutes");
+});
+
+// ---------- stamps and others (in process, fakes injected) ----------
+
+/** Fake modules that record every call, in order, into `log`. */
+function fakeMods(log, { stampThrows = false, others = { sessions: 2, agents: 3 } } = {}) {
+  const mod = (name, handlers) => ({ onHook: (ctx) => (log.push([`${name}.onHook`, ctx]), { extra: {}, said: () => {} }), ...handlers });
+  return {
+    sessions: mod("sessions", {
+      stampSession: (dir, event, input, nowMs, opts) => {
+        log.push(["stamp", { dir, event, input, nowMs, opts }]);
+        if (stampThrows) throw new Error("stamp failed");
+      },
+      parseSessions: (raw) => (log.push(["parseSessions", raw]), { v: 1, s: {} }),
+      othersView: (all, selfHash, nowMs) => (log.push(["othersView", selfHash]), others),
+    }),
+    costs: mod("costs", {
+      onAgentCall: (ctx) => log.push(["costs.onAgentCall", ctx]),
+      agentStop: (ctx) => (log.push(["costs.agentStop", ctx]), { out: "" }),
+    }),
+    pause: mod("pause", { agentStart: (ctx) => (log.push(["pause.agentStart", ctx]), { out: "" }) }),
+    records: mod("records", {
+      sessionStart: (ctx) => (log.push(["records.sessionStart", ctx]), { out: "" }),
+      preCompact: (ctx) => (log.push(["records.preCompact", ctx]), { out: "" }),
+    }),
+  };
+}
+const names = (log) => log.map(([n]) => n);
+const INPUT = { session_id: "session-123", cwd: "/tmp", agent_id: "agent-9", tool_response: { status: "completed", agentId: "agent-9" }, tool_input: { description: "[build] x" } };
+
+test("each stamping command stamps its event first, then builds others for this session", async () => {
+  const want = { hook: "prompt", "agent-hook": "agent-call", "agent-start": "start", "agent-stop": "stop", "session-start": "session" };
+  assert.deepEqual({ ...STAMP_EVENTS }, want);
+  const handlerOf = { hook: "costs.onHook", "agent-hook": "costs.onHook", "agent-start": "pause.agentStart", "agent-stop": "costs.agentStop", "session-start": "records.sessionStart" };
+  for (const [cmd, event] of Object.entries(want)) {
+    const dir = freshDir();
+    const log = [];
+    await runHook(cmd, dir, { input: INPUT, nowMs: NOW, mods: fakeMods(log), spawnRefresh: noSpawn });
+    const stamps = log.filter(([n]) => n === "stamp");
+    assert.equal(stamps.length, 1, cmd);
+    const s = stamps[0][1];
+    assert.deepEqual([s.dir, s.event, s.input, s.nowMs], [dir, event, INPUT, NOW], cmd);
+    assert.equal(s.opts.cwd, "/tmp", cmd);
+    const order = names(log);
+    assert.equal(order[0], "stamp", `${cmd}: the stamp comes first (${order})`);
+    assert.ok(order.indexOf("othersView") > 0, `${cmd}: others built after the stamp`);
+    assert.ok(order.indexOf(handlerOf[cmd]) > order.indexOf("othersView"), `${cmd}: the work after others`);
+    // others is for this session: the short hash of its session_id, never the raw id.
+    for (const [, h] of log.filter(([n]) => n === "othersView")) assert.equal(h, shortHash("session-123"), cmd);
+    const ctx = log.find(([n]) => n === handlerOf[cmd])[1];
+    assert.deepEqual(ctx.others, { sessions: 2, agents: 3 }, cmd);
+    assert.deepEqual(ctx.input, INPUT, cmd);
+    assert.equal(ctx.cwd, "/tmp", cmd);
+  }
+});
+
+test("agent-stop stamps with transcripts=off too, before costs.agentStop", async () => {
+  const dir = freshDir();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ transcripts: "off" })));
+  const log = [];
+  await runHook("agent-stop", dir, { input: INPUT, nowMs: NOW, mods: fakeMods(log) });
+  const order = names(log);
+  assert.equal(order[0], "stamp");
+  assert.equal(log[0][1].event, "stop");
+  assert.ok(order.includes("costs.agentStop"));
+});
+
+test("pre-compact never stamps; it still runs its handler", async () => {
+  const log = [];
+  await runHook("pre-compact", freshDir(), { input: INPUT, nowMs: NOW, mods: fakeMods(log) });
+  assert.equal(names(log).includes("stamp"), false);
+  assert.ok(names(log).includes("records.preCompact"));
+});
+
+test("with the budget off, no hook command stamps or runs a module", async () => {
+  const dir = freshDir();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ enabled: "off" })));
+  for (const cmd of HOOK_COMMANDS) {
+    const log = [];
+    const out = await runHook(cmd, dir, { input: INPUT, nowMs: NOW, mods: fakeMods(log), spawnRefresh: noSpawn });
+    assert.deepEqual(log, [], cmd);
+    if (cmd === "hook") assert.match(out, /^Budget: off\./);
+    else assert.equal(out, "", cmd);
+  }
+  assert.equal(existsSync(join(dir, "sessions.json")), false);
+});
+
+test("a failed stamp changes nothing else: the line, the handlers and others still run", async () => {
+  for (const cmd of HOOK_COMMANDS) {
+    const log = [];
+    const out = await runHook(cmd, freshDir(), { input: INPUT, nowMs: NOW, mods: fakeMods(log, { stampThrows: true }), spawnRefresh: noSpawn });
+    if (cmd === "hook") assert.match(out, /^Budget: 5h 40% open/);
+    assert.ok(names(log).includes("othersView"), cmd);
+  }
+});
+
+test("a stamp that returns a promise is awaited before the work", async () => {
+  const log = [];
+  const mods = fakeMods(log);
+  mods.sessions.stampSession = async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    log.push(["stamp-done"]);
+  };
+  await runHook("agent-start", freshDir(), { input: INPUT, nowMs: NOW, mods });
+  assert.ok(names(log).indexOf("stamp-done") < names(log).indexOf("othersView"));
+});
+
+test("agent-hook passes the same input to costs.onAgentCall", async () => {
+  const log = [];
+  await runHook("agent-hook", freshDir(), { input: INPUT, nowMs: NOW, mods: fakeMods(log), spawnRefresh: noSpawn });
+  const call = log.find(([n]) => n === "costs.onAgentCall");
+  assert.ok(call, "onAgentCall ran");
+  assert.deepEqual(call[1].input, INPUT);
+  assert.equal(call[1].input.tool_input.description, "[build] x");
+});
+
+test("a handler's out is printed as it is; a throwing handler prints nothing", async () => {
+  const log = [];
+  const mods = fakeMods(log);
+  mods.pause.agentStart = () => ({ out: '{"hookSpecificOutput":{}}' });
+  mods.records.sessionStart = () => {
+    throw new Error("boom");
+  };
+  assert.equal(await runHook("agent-start", freshDir(), { input: INPUT, mods }), '{"hookSpecificOutput":{}}');
+  assert.equal(await runHook("session-start", freshDir(), { input: INPUT, mods }), "");
+});
+
+test("the hook's module slices reach buildBudget: said callbacks run with the said flags", async () => {
+  const log = [];
+  const mods = fakeMods(log);
+  let flags = null;
+  mods.records.onHook = () => ({ extra: { context: null }, said: (f) => (flags = f) });
+  await runHook("hook", freshDir(), { input: INPUT, nowMs: NOW, mods, spawnRefresh: noSpawn });
+  assert.ok(flags && typeof flags === "object" && "nudge" in flags && "resume" in flags, JSON.stringify(flags));
+});
+
+test("selfHashOf and makeCtx: others is for this session with hook input, for all without", () => {
+  assert.equal(selfHashOf({ session_id: "abc" }), shortHash("abc"));
+  for (const bad of [null, {}, { session_id: 5 }, { session_id: "" }, "x"]) assert.equal(selfHashOf(bad), null);
+  const seen = [];
+  const sessionsMod = { parseSessions: () => ({}), othersView: (all, h) => (seen.push(h), { sessions: 0, agents: 0 }) };
+  const dir = tmp();
+  makeCtx(dir, { input: { session_id: "abc" }, sessionsMod });
+  makeCtx(dir, { sessionsMod });
+  assert.deepEqual(seen, [shortHash("abc"), null]);
+  // The real stub throws: others is null, and the ctx is still built.
+  assert.equal(makeCtx(dir, { input: { session_id: "abc" } }).others, null);
+});
+
+// ---------- hooks.json ----------
+
+test("hooks.json: exec form, every entry through hook-entry.mjs but the gate, fail open", () => {
+  const raw = readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8");
+  const h = JSON.parse(raw).hooks;
+  assert.doesNotMatch(raw, /\|\| true|2>\/dev\/null|"shell"/, "no shell form");
+  const want = {
+    UserPromptSubmit: [undefined, "hook-entry.mjs", "hook", 5],
+    PostToolUse: ["Agent|Task", "hook-entry.mjs", "agent-hook", 5],
+    PreToolUse: ["Bash|Edit|Write|MultiEdit|NotebookEdit", "gate.mjs", undefined, 3],
+    SubagentStart: [undefined, "hook-entry.mjs", "agent-start", 3],
+    SubagentStop: [undefined, "hook-entry.mjs", "agent-stop", 30],
+    SessionStart: ["startup|resume|compact", "hook-entry.mjs", "session-start", 5],
+    PreCompact: ["manual|auto", "hook-entry.mjs", "pre-compact", 5],
+  };
+  assert.deepEqual(Object.keys(h).sort(), Object.keys(want).sort());
+  for (const [event, [matcher, script, cmd, timeout]] of Object.entries(want)) {
+    assert.equal(h[event].length, 1, `${event}: one entry`);
+    assert.equal(h[event][0].matcher, matcher, event);
+    assert.equal(h[event][0].hooks.length, 1, event);
+    const e = h[event][0].hooks[0];
+    assert.equal(e.type, "command", event);
+    assert.equal(e.command, "node", event);
+    assert.equal(e.timeout, timeout, event);
+    assert.equal(e.async, event === "SubagentStop" ? true : undefined, event);
+    assert.equal(e.args[0], `\${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/${script}`, event);
+    assert.deepEqual(e.args.slice(1), cmd ? [cmd] : [], event);
+    assert.ok(existsSync(join(ROOT, e.args[0].replace("${CLAUDE_PLUGIN_ROOT}/", ""))), `${event}: the script exists`);
+    if (cmd) assert.ok(HOOK_COMMANDS.includes(cmd), event);
+    assert.equal(e.onFailure, undefined, event);
+  }
+});
+
+// ---------- config set (bug 4) ----------
+
+const cli = (dir, ...args) => spawnSync(process.execPath, [BUDGET, ...args], { encoding: "utf8", env: safeEnv(dir), cwd: tmp() });
+
+test("config set refuses a pair an old problem would undo, and leaves the file unchanged", () => {
+  const dir = tmp();
+  const text = '{"thresholds":{"steady":50,"tight":95,"out":90}}\n';
+  writeFileSync(join(dir, "config.json"), text);
+  const r = cli(dir, "config", "set", "thresholds.out=30");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /"thresholds\.out=30" would not take effect/);
+  assert.match(r.stderr, /thresholds must rise/);
+  assert.equal(readFileSync(join(dir, "config.json"), "utf8"), text);
+  // A pair that fixes the problem is taken.
+  const ok = cli(dir, "config", "set", "thresholds.tight=80");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).thresholds, { steady: 50, tight: 80, out: 90 });
+});
+
+test("config set on a config.json that is not an object starts empty and saves", () => {
+  for (const bad of ["[1]", '"text"', "42"]) {
+    const dir = tmp();
+    writeFileSync(join(dir, "config.json"), `${bad}\n`);
+    const r = cli(dir, "config", "set", "pace=off");
+    assert.equal(r.status, 0, `${bad}: ${r.stderr}`);
+    const saved = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+    assert.equal(saved.pace, "off", bad);
+    assert.equal(resolveConfig(saved).problems.length, 0, bad);
+  }
+});
+
+test("applySettings checks each pair took effect, the last pair for a key wins", () => {
+  assert.equal(applySettings(null, ["pace=on", "pace=off"]).pace, "off");
+  assert.equal(applySettings([1], ["fanout=3"]).fanout, 3);
+  const all = applySettings({}, ["all.mechanical=haiku", "effort.all.build=high"]);
+  assert.ok(Object.values(all.roles).every((r) => r.mechanical === "haiku"));
+  assert.ok(Object.values(all.effort).every((r) => r.build === "high"));
+  // Rising together in one call is fine; an old bad file undoes a single pair.
+  assert.deepEqual(applySettings({}, ["thresholds.steady=20", "thresholds.tight=30", "thresholds.out=40"]).thresholds, { steady: 20, tight: 30, out: 40 });
+  assert.throws(() => applySettings({ thresholds: { steady: 50, tight: 95, out: 90 } }, ["thresholds.steady=10"]), /"thresholds\.steady=10" would not take effect/);
+  // A new problem is still named as before.
+  assert.throws(() => applySettings({}, ["thresholds.out=40"]), /thresholds must rise/);
+  // New settings: limit_auto_pause_at and records.
+  assert.equal(applySettings({}, ["limit_auto_pause_at=90", "records=on", "limit_auto_pause=on"]).limit_auto_pause_at, 90);
+});
+
+// ---------- show ----------
+
+test("show lists the new settings and the pause and cost modules' lines", () => {
+  const dir = freshDir();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ fanout: 4, limit_auto_pause: "on", limit_auto_pause_at: 85, records: "on", thresholds: { steady: 50, tight: 75, out: 92 } })));
+  const mods = {
+    ...MODULES,
+    sessions: { parseSessions: () => ({}), othersView: () => null },
+    pause: { showLines: () => ["Pause: not active.", 7] },
+    costs: { showLines: () => ["Cost per agent kind: none measured yet."] },
+  };
+  const text = showText(dir, NOW, { mods });
+  assert.match(text, /^Parallel agents: at most 4 at once \(fanout\), shared by every Claude Code session on this machine\.$/m);
+  assert.match(text, /^Pause near the 5h limit: on at 92 % \(limit_auto_pause_at 85, raised to thresholds\.out\)/m);
+  assert.match(text, /^Session records: on /m);
+  assert.match(text, /^Pause: not active\.$/m);
+  assert.match(text, /^Cost per agent kind: none measured yet\.$/m);
+  assert.doesNotMatch(text, /^7$/m, "only strings are shown");
+});
+
+test("show works with the real stubs and with throwing or async showLines", () => {
+  const dir = freshDir();
+  assert.match(showText(dir, NOW), /^Pause near the 5h limit: ask at 95 % \(ask:/m);
+  const mods = { ...MODULES, pause: { showLines: () => { throw new Error("x"); } }, costs: { showLines: async () => ["late"] } };
+  const text = showText(dir, NOW, { mods });
+  assert.doesNotMatch(text, /late|Error/);
+});
+
+test("the background refresh is spawned hidden on Windows", () => {
+  const src = readFileSync(BUDGET, "utf8");
+  const spawnCall = /function defaultSpawn\(\) \{[\s\S]*?\n\}/.exec(src)[0];
+  assert.match(spawnCall, /windowsHide: true/);
+});
