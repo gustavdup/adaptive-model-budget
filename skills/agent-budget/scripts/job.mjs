@@ -8,6 +8,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, re
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { VERSION } from "./core.mjs";
+import { renameRetry } from "./files.mjs";
 
 export const LABEL = "local.model-budget.refresh";
 export const CRON_MARKER = "# model-budget";
@@ -92,7 +93,7 @@ export function editCrontab(current, add) {
 const noJob = () => Boolean(process.env.MODEL_BUDGET_NO_JOB);
 const run = (cmd, args, input) => {
   if (noJob()) return { error: Object.assign(new Error(`${cmd}: not run (MODEL_BUDGET_NO_JOB is set)`), { code: "ENOENT" }), status: null, stdout: "", stderr: "" };
-  return spawnSync(cmd, args, { encoding: "utf8", input, timeout: 10_000 });
+  return spawnSync(cmd, args, { encoding: "utf8", input, timeout: 10_000, windowsHide: true });
 };
 
 function readCrontab() {
@@ -140,7 +141,7 @@ function takeCopyLock(bin) {
  * The scripts are bigger than 16 KB: this is the second exception to the read cap, for our own files.
  * Returns bin, or null when another copy was running.
  */
-export function copyScripts(dir, sourceDir) {
+export function copyScripts(dir, sourceDir, { rename = renameSync } = {}) {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true, mode: 0o700 });
   const release = takeCopyLock(bin);
@@ -155,7 +156,8 @@ export function copyScripts(dir, sourceDir) {
     const vtmp = join(bin, `VERSION.${process.pid}.tmp`);
     writeFileSync(vtmp, `${VERSION}\n`, { mode: 0o600 });
     tmps.push([vtmp, join(bin, "VERSION")]);
-    for (const [from, to] of tmps) renameSync(from, to);
+    // renameRetry: Windows can hold a file open for a moment (a virus scanner, a running job).
+    for (const [from, to] of tmps) renameRetry(from, to, { rename });
     return bin;
   } finally {
     for (const [from] of tmps) rmSync(from, { force: true });

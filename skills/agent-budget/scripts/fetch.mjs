@@ -6,10 +6,11 @@
 // answer is dropped and never logged.
 
 import { spawn } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { dirname, extname, join, relative, isAbsolute } from "node:path";
 import { holdDrops, windowsFromUsage } from "./core.mjs";
+import { readJson, writeAtomic } from "./files.mjs";
 
 export const TIMEOUT_MS = 30_000;
 const REQUEST_ID = "model-budget-usage";
@@ -23,10 +24,38 @@ const isExec = (p) => {
   }
 };
 
-/** MODEL_BUDGET_CLAUDE, then PATH, then the usual install places. null when not found. */
-export function findClaude(env = process.env, home = homedir()) {
+const isFile = (p) => {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** PATH, read case-insensitively (Windows has `Path`). */
+const pathOf = (env) => env.PATH ?? Object.entries(env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "";
+
+/**
+ * MODEL_BUDGET_CLAUDE, then PATH, then the usual install places. null when not found.
+ * On Windows each PATH folder is tried with every PATHEXT extension, then the bare name. Windows has
+ * no exec bit, so there a plain file is enough. The delimiter follows `platform`, so tests can ask for
+ * Windows on any OS.
+ */
+export function findClaude(env = process.env, home = homedir(), platform = process.platform) {
   if (env.MODEL_BUDGET_CLAUDE) return env.MODEL_BUDGET_CLAUDE;
-  for (const dir of (env.PATH ?? "").split(delimiter)) if (dir && isExec(join(dir, "claude"))) return join(dir, "claude");
+  if (platform === "win32") {
+    const exts = (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase());
+    for (const dir of pathOf(env).split(";")) {
+      if (!dir) continue;
+      for (const name of [...exts.map((e) => `claude${e}`), "claude"]) if (isFile(join(dir, name))) return join(dir, name);
+    }
+    const profile = env.USERPROFILE || home;
+    const appData = env.APPDATA || join(profile, "AppData", "Roaming");
+    const localAppData = env.LOCALAPPDATA || join(profile, "AppData", "Local");
+    const guesses = [join(profile, ".local", "bin", "claude.exe"), join(appData, "npm", "claude.cmd"), join(localAppData, "Microsoft", "WinGet", "Links", "claude.exe")];
+    return guesses.find(isFile) ?? null;
+  }
+  for (const dir of (env.PATH ?? "").split(":")) if (dir && isExec(join(dir, "claude"))) return join(dir, "claude");
   const guesses = [join(home, ".local", "bin", "claude"), join(home, ".claude", "local", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "/usr/bin/claude"];
   return guesses.find(isExec) ?? null;
 }
@@ -58,23 +87,66 @@ export const CLAUDE_ARGS = [
   "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence",
 ];
 
-/** `response.rate_limits` from Claude Code's answer to get_usage. Throws with a short reason. */
-export function askClaude(claude, { timeoutMs = TIMEOUT_MS, env = process.env } = {}) {
+/** The config folder, as budget.mjs works it out (not imported from there: that would be a cycle). */
+const defaultDir = (env) => env.MODEL_BUDGET_DIR || join(homedir(), ".config", "model-budget");
+
+/**
+ * How to start Claude Code: the command, its arguments and the spawn options. `how` is the
+ * `resolveClaude` answer. On the cmd.exe route the inline MCP JSON (which holds `"`) is swapped for
+ * the path of `empty-mcp.json` in the config folder, written only then.
+ */
+export function spawnPlan(how, { dir, platform = process.platform } = {}) {
+  if (!how.viaCmd) return { cmd: how.cmd, args: [...how.prefix, ...CLAUDE_ARGS], options: {} };
+  const mcp = join(dir, "empty-mcp.json");
+  writeAtomic(mcp, { mcpServers: {} }, { compact: true });
+  const args = CLAUDE_ARGS.map((a, i) => (CLAUDE_ARGS[i - 1] === "--mcp-config" ? mcp : a));
+  return { cmd: how.cmd, args: [...how.prefix, `"${cmdLine([how.viaCmd, ...args])}"`], options: { windowsVerbatimArguments: true } };
+}
+
+/** Stop the child. On Windows `kill` stops only the first process (cmd.exe or a shim), so taskkill /T takes the tree. */
+function stopChild(child, platform) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (platform === "win32" && child.pid) {
+    try {
+      const k = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      k.on("error", () => {
+        try {
+          child.kill();
+        } catch {}
+      });
+      return;
+    } catch {}
+  }
+  try {
+    child.kill();
+  } catch {}
+}
+
+/**
+ * `response.rate_limits` from Claude Code's answer to get_usage. Throws with a short reason.
+ * `claude` is a path (worked out with `resolveClaude`) or a ready `{ cmd, prefix }`.
+ */
+export function askClaude(claude, { timeoutMs = TIMEOUT_MS, env = process.env, dir = defaultDir(env), platform = process.platform } = {}) {
   return new Promise((resolve, reject) => {
     let done = false;
     let buf = "";
-    const child = spawn(claude, CLAUDE_ARGS, { cwd: tmpdir(), env: childEnv(env), stdio: ["pipe", "pipe", "ignore"] });
+    let child;
+    const where = typeof claude === "string" ? claude : claude?.viaCmd ?? claude?.cmd;
     const finish = (err, value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try {
-        child.kill();
-      } catch {}
+      if (child) stopChild(child, platform);
       err ? reject(err) : resolve(value);
     };
     const timer = setTimeout(() => finish(new Error(`Claude Code did not answer within ${timeoutMs / 1000} s`)), timeoutMs);
-    child.on("error", (e) => finish(new Error(e.code === "ENOENT" ? `could not find the claude command at ${claude} (set MODEL_BUDGET_CLAUDE to its full path)` : `could not start Claude Code: ${e.code ?? e.message}`)));
+    try {
+      const plan = spawnPlan(typeof claude === "string" ? resolveClaude(claude, platform) : claude, { dir, platform });
+      child = spawn(plan.cmd, plan.args, { cwd: tmpdir(), env: childEnv(env), stdio: ["pipe", "pipe", "ignore"], windowsHide: true, ...plan.options });
+    } catch (e) {
+      return finish(new Error(`could not start Claude Code: ${String(e.message).slice(0, 160)}`));
+    }
+    child.on("error", (e) => finish(new Error(e.code === "ENOENT" ? `could not find the claude command at ${where} (set MODEL_BUDGET_CLAUDE to its full path)` : `could not start Claude Code: ${e.code ?? e.message}`)));
     child.on("close", (code) => finish(new Error(`Claude Code exited without an answer (code ${code})`)));
     child.stdin.on("error", () => {});
     child.stdout.setEncoding("utf8");
@@ -124,14 +196,62 @@ export async function fetchLimits(prev, { claude, now = () => Date.now(), ask = 
   }
 }
 
-// ---------- 1.4.0 contract (W0.1 stubs; W1.8 builds them) ----------
+// ---------- Windows: how to start claude without a shell ----------
 
-/** { cmd, prefix }: how to start the claude found at `path` without a shell (Windows: npm shim rule). */
-export function resolveClaude(path, platform = process.platform) {
-  throw new Error("resolveClaude: not built");
+const PKG = join("@anthropic-ai", "claude-code");
+
+/**
+ * The npm package entry beside an npm shim, or null. A global install has the shim in the npm folder
+ * and the package in its node_modules; a project install has the shim in node_modules/.bin.
+ */
+function npmEntry(shim) {
+  for (const pkgDir of [join(dirname(shim), "node_modules", PKG), join(dirname(shim), "..", PKG)]) {
+    const r = readJson(join(pkgDir, "package.json"));
+    const bin = r.value?.bin;
+    const rel = typeof bin === "string" ? bin : bin?.claude;
+    if (typeof rel !== "string" || !rel) continue;
+    const entry = join(pkgDir, rel);
+    const inside = relative(pkgDir, entry);
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) continue;
+    if (isFile(entry)) return entry;
+  }
+  return null;
 }
 
-/** One cmd.exe command line from the arguments ("" for an empty one); refuses unsafe characters. */
+/**
+ * `{ cmd, prefix }`: how to start the claude found at `path` without a shell.
+ * - Not Windows, an `.exe` or `.com`, or a path that is not there (so spawn says ENOENT): run it directly.
+ * - `.cmd` or `.bat` (the npm shim): run the package entry beside it. A `.js`, `.cjs` or `.mjs` entry runs
+ *   through this node; anything else (2.1.301 ships `bin/claude.exe`) is spawned itself.
+ * - Anything else: `cmd.exe /d /s /c` with `cmdLine`, marked `viaCmd` (the path to run). Node will not
+ *   spawn a `.cmd` or `.bat` without a shell, so this is the fallback for a shim with no entry found.
+ */
+export function resolveClaude(path, platform = process.platform) {
+  const direct = { cmd: path, prefix: [] };
+  if (platform !== "win32" || typeof path !== "string" || !isFile(path)) return direct;
+  const ext = extname(path).toLowerCase();
+  if (ext === ".exe" || ext === ".com") return direct;
+  if (ext === ".cmd" || ext === ".bat") {
+    const entry = npmEntry(path);
+    if (entry) return /\.(c|m)?js$/i.test(entry) ? { cmd: process.execPath, prefix: [entry] } : { cmd: entry, prefix: [] };
+  }
+  return { cmd: process.env.ComSpec || "cmd.exe", prefix: ["/d", "/s", "/c"], viaCmd: path };
+}
+
+/** Characters cmd.exe would act on, even inside quotes. */
+const CMD_UNSAFE = /[%^&|<>!"\r\n]/;
+
+/**
+ * One cmd.exe command line from the arguments: `""` for an empty one, quotes around any with a space
+ * or other special character. Refuses an argument cmd.exe could act on, naming MODEL_BUDGET_CLAUDE,
+ * because the way out is to point that at claude.exe or the package entry.
+ */
 export function cmdLine(args) {
-  throw new Error("cmdLine: not built");
+  return args
+    .map((a) => {
+      const s = String(a);
+      if (CMD_UNSAFE.test(s)) throw new Error(`cannot pass ${JSON.stringify(s.slice(0, 40))} through cmd.exe (set MODEL_BUDGET_CLAUDE to the full path of claude.exe)`);
+      return /^[\w\-.:\\/]+$/.test(s) ? s : `"${s}"`;
+    })
+    .join(" ");
 }
