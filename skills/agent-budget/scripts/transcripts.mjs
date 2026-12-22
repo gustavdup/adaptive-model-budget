@@ -95,3 +95,18 @@ export async function scanTranscripts({ root = projectsDir(), nowMs = Date.now()
   }
   return { shares: sharesFromEvents(events), files: files.length, read, events: events.length };
 }
+
+// ---------- 1.4.0 contract (W0.1 stubs; W1.3 builds them) ----------
+
+/**
+ * The usage in one transcript line: [{ key, model, at, input, output, cache_read, cache_5m, cache_1h }]
+ * (one entry per iteration), or null when the line has none. Only model ids, times and token counts.
+ */
+export function usageFromLine(line) {
+  throw new Error("usageFromLine: not built");
+}
+
+/** Add one line's usage into a running total, counting a growing repeat of a key only by its increase. */
+export function mergeUsage(total, usage, memory) {
+  throw new Error("mergeUsage: not built");
+}

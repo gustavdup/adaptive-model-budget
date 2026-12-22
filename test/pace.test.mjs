@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  DEFAULT_EFFORT, WINDOW_MIN, budgetWindow, buildBudget, effortFor, fullConfig, paceFor, pacedMode, resolveConfig,
+  DEFAULT_EFFORT, WINDOW_MIN, budgetWindow, buildBudget, effortFor, fullConfig, paceFor, pacedMode, pauseLevel, resolveConfig,
 } from "../skills/agent-budget/scripts/core.mjs";
 import { applySettings, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
 
@@ -184,7 +184,7 @@ test("pace setting is checked", () => {
 
 test("the full config writes effort and pace out", () => {
   const f = fullConfig(resolveConfig(null));
-  assert.deepEqual(Object.keys(f), ["_help", "enabled", "thresholds", "delegate", "pace", "transcripts", "when_out", "roles", "effort"]);
+  assert.deepEqual(Object.keys(f), ["_help", "enabled", "thresholds", "delegate", "pace", "transcripts", "when_out", "fanout", "limit_auto_pause", "limit_auto_pause_at", "records", "roles", "effort"]);
   assert.deepEqual(Object.keys(f.effort.out), ["plan", "build", "review", "final_check", "mechanical"]);
   assert.deepEqual(resolveConfig(f).problems, []);
 });
@@ -241,4 +241,54 @@ test("a 1.0.0 config.json with no effort or pace loads clean and gains both on s
   assert.equal(f.roles.open.plan, "opus");
   assert.equal(f.pace, "on");
   assert.equal(f.effort.tight.plan, "medium");
+});
+
+// ---------- 1.4.0 settings ----------
+
+test("the 1.4.0 settings have their defaults and are checked", () => {
+  const d = resolveConfig(null);
+  assert.deepEqual([d.fanout, d.limit_auto_pause, d.limit_auto_pause_at, d.records], [6, "ask", 95, "off"]);
+  const ok = resolveConfig({ fanout: 12, limit_auto_pause: "off", limit_auto_pause_at: 80, records: "on" });
+  assert.deepEqual([ok.fanout, ok.limit_auto_pause, ok.limit_auto_pause_at, ok.records, ok.problems], [12, "off", 80, "on", []]);
+  const bad = resolveConfig({ fanout: 13, limit_auto_pause: "maybe", limit_auto_pause_at: 79.5, records: true });
+  assert.deepEqual([bad.fanout, bad.limit_auto_pause, bad.limit_auto_pause_at, bad.records], [6, "ask", 95, "off"]);
+  assert.equal(bad.problems.length, 4);
+  assert.match(bad.problems.join("; "), /fanout must be a whole number from 1 to 12/);
+  assert.match(bad.problems.join("; "), /limit_auto_pause must be ask, on, off/);
+  assert.match(bad.problems.join("; "), /limit_auto_pause_at must be a whole number from 80 to 99/);
+  assert.match(bad.problems.join("; "), /records must be off or on/);
+  // A config that is not an object still gets every setting.
+  const arr = resolveConfig([1]);
+  assert.deepEqual([arr.fanout, arr.limit_auto_pause, arr.limit_auto_pause_at, arr.records], [6, "ask", 95, "off"]);
+  assert.deepEqual(resolveConfig(fullConfig(ok)).problems, []);
+});
+
+test("the pause level is the higher of limit_auto_pause_at and the out threshold", () => {
+  assert.equal(pauseLevel(resolveConfig(null)), 95);
+  assert.equal(pauseLevel(resolveConfig({ limit_auto_pause_at: 85 })), 90);
+  assert.equal(pauseLevel(resolveConfig({ limit_auto_pause_at: 85, thresholds: { steady: 40, tight: 60, out: 97 } })), 97);
+});
+
+test("config set takes the 1.4.0 settings", () => {
+  const raw = applySettings({}, ["fanout=3", "limit_auto_pause=on", "limit_auto_pause_at=90", "records=on"]);
+  assert.deepEqual([raw.fanout, raw.limit_auto_pause, raw.limit_auto_pause_at, raw.records], [3, "on", 90, "on"]);
+  assert.throws(() => applySettings({}, ["fanout=0"]), /fanout must be a whole number from 1 to 12/);
+  assert.throws(() => applySettings({}, ["fanout=2.5"]), /fanout must be/);
+  assert.throws(() => applySettings({}, ["limit_auto_pause=yes"]), /limit_auto_pause must be ask, on, off/);
+  assert.throws(() => applySettings({}, ["limit_auto_pause_at=100"]), /limit_auto_pause_at must be a whole number from 80 to 99/);
+  assert.throws(() => applySettings({}, ["records=maybe"]), /records must be off or on/);
+  assert.throws(() => applySettings({}, ["fan_out=3"]), /unknown setting "fan_out".*fanout, limit_auto_pause, limit_auto_pause_at or records/);
+});
+
+test("CLI: config shows the 1.4.0 settings, and config set saves them", () => {
+  const dir = tempDir();
+  const cli = (...a) => spawnSync(process.execPath, [SCRIPT, ...a], { encoding: "utf8", env: safeEnv(dir) });
+  let c = JSON.parse(cli("config").stdout);
+  assert.deepEqual([c.fanout, c.limit_auto_pause, c.limit_auto_pause_at, c.records], [6, "ask", 95, "off"]);
+  assert.equal(cli("config", "set", "fanout=4", "records=on").status, 0);
+  c = JSON.parse(cli("config").stdout);
+  assert.deepEqual([c.fanout, c.records, c.problems], [4, "on", []]);
+  const file = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+  assert.deepEqual([file.fanout, file.limit_auto_pause, file.limit_auto_pause_at, file.records], [4, "ask", 95, "on"]);
+  assert.ok(file._help.some((s) => s.startsWith("fanout:")));
 });

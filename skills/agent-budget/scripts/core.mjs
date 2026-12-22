@@ -6,7 +6,7 @@
 import { BLOCK_MS, dayCheck, maxBlockUse, patternPace, patternShares } from "./history.mjs";
 
 /** Matches .claude-plugin/plugin.json. The job's copy of the scripts is refreshed when this is newer. */
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";
 
 export const MODES = ["open", "steady", "tight", "out", "exhausted"];
 export const MODELS = ["fable", "opus", "sonnet", "haiku"];
@@ -93,6 +93,20 @@ export const ENABLED = ["on", "off"];
 export const DEFAULT_ENABLED = "on";
 /** The line while the user has switched the model budget off. */
 export const OFF_LINE = "Budget: off. The user switched the model budget off: pick models and effort as you normally would, and do not run the budget script.";
+/** Parallel agents at most, on this machine: agents in other local sessions count against it (item 13). */
+export const FANOUT_MIN = 1;
+export const FANOUT_MAX = 12;
+export const DEFAULT_FANOUT = 6;
+/** Pause subagents near the 5h limit: ask the user, on (no question), or off (never). */
+export const LIMIT_AUTO_PAUSE = ["ask", "on", "off"];
+export const DEFAULT_LIMIT_AUTO_PAUSE = "ask";
+/** The 5h % where pausing starts. The effective level is the higher of this and thresholds.out (pauseLevel). */
+export const PAUSE_AT_MIN = 80;
+export const PAUSE_AT_MAX = 99;
+export const DEFAULT_LIMIT_AUTO_PAUSE_AT = 95;
+/** Session records and compaction help. Off unless the user turns it on. */
+export const RECORDS = ["off", "on"];
+export const DEFAULT_RECORDS = "off";
 /** A drop of more than this many points within a window is held for one reading: it may be an odd answer. */
 export const DROP_POINTS = 2;
 export const WINDOW_KEYS = ["five_hour", "seven_day", "fable"];
@@ -125,7 +139,7 @@ export function resolveConfig(raw) {
   const src = raw == null ? {} : raw;
   if (!isObj(src)) {
     problems.push("config.json is not a JSON object");
-    return { thresholds: { ...DEFAULT_THRESHOLDS }, roles: cloneRoles(DEFAULT_ROLES), effort: cloneRoles(DEFAULT_EFFORT), delegate: DEFAULT_DELEGATE, pace: DEFAULT_PACE, transcripts: DEFAULT_TRANSCRIPTS, when_out: DEFAULT_WHEN_OUT, enabled: DEFAULT_ENABLED, problems };
+    return { thresholds: { ...DEFAULT_THRESHOLDS }, roles: cloneRoles(DEFAULT_ROLES), effort: cloneRoles(DEFAULT_EFFORT), delegate: DEFAULT_DELEGATE, pace: DEFAULT_PACE, transcripts: DEFAULT_TRANSCRIPTS, when_out: DEFAULT_WHEN_OUT, enabled: DEFAULT_ENABLED, fanout: DEFAULT_FANOUT, limit_auto_pause: DEFAULT_LIMIT_AUTO_PAUSE, limit_auto_pause_at: DEFAULT_LIMIT_AUTO_PAUSE_AT, records: DEFAULT_RECORDS, problems };
   }
 
   const thresholds = { ...DEFAULT_THRESHOLDS };
@@ -199,12 +213,38 @@ export function resolveConfig(raw) {
     if (ENABLED.includes(src.enabled)) enabled = src.enabled;
     else problems.push(`enabled must be ${ENABLED.join(" or ")}`);
   }
+  let fanout = DEFAULT_FANOUT;
+  if (src.fanout !== undefined) {
+    if (wholeIn(src.fanout, FANOUT_MIN, FANOUT_MAX)) fanout = src.fanout;
+    else problems.push(`fanout must be a whole number from ${FANOUT_MIN} to ${FANOUT_MAX}`);
+  }
+  let limit_auto_pause = DEFAULT_LIMIT_AUTO_PAUSE;
+  if (src.limit_auto_pause !== undefined) {
+    if (LIMIT_AUTO_PAUSE.includes(src.limit_auto_pause)) limit_auto_pause = src.limit_auto_pause;
+    else problems.push(`limit_auto_pause must be ${LIMIT_AUTO_PAUSE.join(", ")}`);
+  }
+  let limit_auto_pause_at = DEFAULT_LIMIT_AUTO_PAUSE_AT;
+  if (src.limit_auto_pause_at !== undefined) {
+    if (wholeIn(src.limit_auto_pause_at, PAUSE_AT_MIN, PAUSE_AT_MAX)) limit_auto_pause_at = src.limit_auto_pause_at;
+    else problems.push(`limit_auto_pause_at must be a whole number from ${PAUSE_AT_MIN} to ${PAUSE_AT_MAX}`);
+  }
+  let records = DEFAULT_RECORDS;
+  if (src.records !== undefined) {
+    if (RECORDS.includes(src.records)) records = src.records;
+    else problems.push(`records must be ${RECORDS.join(" or ")}`);
+  }
   // Keys starting with "_" are notes (like "_help") and are ignored.
   for (const k of Object.keys(src)) if (!k.startsWith("_") && !SETTINGS.includes(k)) problems.push(`${k} is not a setting (use ${SETTINGS.join(", ")})`);
-  return { thresholds, roles, effort, delegate, pace, transcripts, when_out, enabled, problems };
+  return { thresholds, roles, effort, delegate, pace, transcripts, when_out, enabled, fanout, limit_auto_pause, limit_auto_pause_at, records, problems };
 }
 
-const SETTINGS = ["enabled", "thresholds", "roles", "effort", "delegate", "pace", "transcripts", "when_out"];
+const wholeIn = (v, lo, hi) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+
+/** Every top-level setting. A new one goes here, in resolveConfig, fullConfig and applySettings (budget.mjs). */
+export const SETTINGS = ["enabled", "thresholds", "roles", "effort", "delegate", "pace", "transcripts", "when_out", "fanout", "limit_auto_pause", "limit_auto_pause_at", "records"];
+
+/** The 5h % where pausing starts: the higher of limit_auto_pause_at and thresholds.out. */
+export const pauseLevel = (cfg) => Math.max(cfg?.limit_auto_pause_at ?? DEFAULT_LIMIT_AUTO_PAUSE_AT, cfg?.thresholds?.out ?? DEFAULT_THRESHOLDS.out);
 
 export const CONFIG_HELP = [
   "Your own model-budget settings. Edit this file by hand, run /model-budget:budget-setup, or ask Claude to change them.",
@@ -218,6 +258,10 @@ export const CONFIG_HELP = [
   "The 5h limit: tight or worse with its reset more than 20 minutes off, its mode is a floor for the effort rows and the mechanical model. It never changes the plan, build or review models.",
   "when_out: what to do with a large task while the 5h or weekly limit is nearly out. ask (ask you once: go on lean, or wait for the reset), lean (go on lean without asking), or wait (do not start it, and say when the limit resets).",
   "transcripts: off or on. On: once a day, learn your usual weekly rhythm from the times and token counts in Claude Code's local transcripts, so pace follows it from day one. Only times and counts are kept and used, never text. Off: the rhythm is learnt from the readings over 2 to 3 weeks.",
+  "fanout: the most subagents to run at once on this machine, a whole number from 1 to 12. Agents running in your other Claude Code sessions here count against it.",
+  "limit_auto_pause: ask, on or off. Near the 5h limit, ask (ask you once whether to pause the subagents until the reset), on (pause them without asking), or off (never pause).",
+  "limit_auto_pause_at: the 5h % where pausing starts, a whole number from 80 to 99. The out threshold counts if it is higher.",
+  "records: off or on. On: session records and compaction help for projects you register with records init.",
   "A bad value falls back to its default and the Budget line says so. Delete this file to go back to all the defaults.",
 ];
 
@@ -231,7 +275,21 @@ export function fullConfig(cfg) {
     }
     return out;
   };
-  return { _help: CONFIG_HELP, enabled: cfg.enabled ?? DEFAULT_ENABLED, thresholds: { ...cfg.thresholds }, delegate: cfg.delegate, pace: cfg.pace, transcripts: cfg.transcripts ?? DEFAULT_TRANSCRIPTS, when_out: cfg.when_out ?? DEFAULT_WHEN_OUT, roles: table(cfg.roles), effort: table(cfg.effort) };
+  return {
+    _help: CONFIG_HELP,
+    enabled: cfg.enabled ?? DEFAULT_ENABLED,
+    thresholds: { ...cfg.thresholds },
+    delegate: cfg.delegate,
+    pace: cfg.pace,
+    transcripts: cfg.transcripts ?? DEFAULT_TRANSCRIPTS,
+    when_out: cfg.when_out ?? DEFAULT_WHEN_OUT,
+    fanout: cfg.fanout ?? DEFAULT_FANOUT,
+    limit_auto_pause: cfg.limit_auto_pause ?? DEFAULT_LIMIT_AUTO_PAUSE,
+    limit_auto_pause_at: cfg.limit_auto_pause_at ?? DEFAULT_LIMIT_AUTO_PAUSE_AT,
+    records: cfg.records ?? DEFAULT_RECORDS,
+    roles: table(cfg.roles),
+    effort: table(cfg.effort),
+  };
 }
 
 export const allowedModels = (role) => (role === "final_check" ? [...MODELS, "none"] : MODELS);
@@ -553,23 +611,73 @@ export function rolesText(roles, effort = null) {
   return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
 }
 
+/**
+ * The fixed words of every sentence the line can carry. The agent-budget skill matches on them, so
+ * SKILL.md quotes each fragment word for word (test/quotes.test.mjs). Change a sentence here and in
+ * SKILL.md together. Each value is a list of the fragments between the variable parts.
+ */
+export const QUOTES = Object.freeze({
+  delegateBigger: ["Medium and large tasks: review in a subagent; for large ones, plan on the plan model first"],
+  delegateAlways: ["Every task: plan on the plan model, then review in a subagent"],
+  hard: ["Hard tasks: plan and review one effort level up"],
+  down: ["Session model: if yours is dearer than the build model"],
+  fiveTight: ["No new parallel fan-outs"],
+  fiveOut: ["5h nearly out: finish what is running; one subagent at a time, no plan or final check"],
+  fiveOutNear: ["5h nearly out, but it resets in"],
+  fiveReached: ["5h limit reached"],
+  whenOutAsk: ["Before a large task, ask the user once: go on lean, or wait for the reset"],
+  whenOutLean: ["For a large task, go on lean and say so in one line"],
+  whenOutWait: ["Do not start a large task: tell the user when the limit resets"],
+  // 1.4.0 sentences. W1.1 puts them on the line.
+  fanout: ["Parallel agents: up to"],
+  pauseAsk: ["5h at", "ask the user once: pause the subagents until", "or let them run?"],
+  pauseOn: ["5h at", "subagents must checkpoint and stop; start none. Resume after"],
+  resume: ["5h limit has reset: resume the paused agents from their progress files."],
+  nudge: ["Context", "update the session record now."],
+  others: ["other session", "running."],
+});
+
+/** Counts on the line stop at 99. */
+const upTo99 = (n) => Math.min(99, Math.max(0, Math.round(n)));
+
+/**
+ * The 1.4.0 sentences, each with its leading space, exactly as section 4.7 of the 1.4.0 plan gives
+ * them. Pure templates: W1.1 decides when each one shows.
+ * - fanout(6): " Parallel agents: up to 6." (26 or 27 characters)
+ * - pauseAsk(96, "14:07"): 80 characters. pauseOn(96, "14:07"): 79.
+ * - resume(): 72. nudge(68): 44.
+ * - others(2, 3): " 2 other sessions, 3 agents running." (34 to 38; singular forms for 1).
+ */
+export const SENTENCES = Object.freeze({
+  fanout: (n) => ` ${QUOTES.fanout[0]} ${n}.`,
+  pauseAsk: (used, wake) => ` ${QUOTES.pauseAsk[0]} ${used}%: ${QUOTES.pauseAsk[1]} ${wake}, ${QUOTES.pauseAsk[2]}`,
+  pauseOn: (used, wake) => ` ${QUOTES.pauseOn[0]} ${used}%: ${QUOTES.pauseOn[1]} ${wake}.`,
+  resume: () => ` ${QUOTES.resume[0]}`,
+  nudge: (used) => ` ${QUOTES.nudge[0]} ${used}%: ${QUOTES.nudge[1]}`,
+  others: (sessions, agents) => {
+    const s = upTo99(sessions);
+    const a = upTo99(agents);
+    return ` ${s} other session${s === 1 ? "" : "s"}, ${a} agent${a === 1 ? "" : "s"} running.`;
+  },
+});
+
 /** The 5h advice. With the reset near, waiting for it beats going lean for hours. */
 function adviceText(fiveHourMode, resetsInMin) {
   const near = resetsInMin <= NEAR_RESET_MIN;
   const soon = `resets in ${shortUntil(Math.max(1, resetsInMin))}`;
-  if (fiveHourMode === "tight") return near ? "" : " No new parallel fan-outs.";
-  if (fiveHourMode === "out") return near ? ` 5h nearly out, but it ${soon}: small steps and no new subagents until then.` : " 5h nearly out: finish what is running; one subagent at a time, no plan or final check.";
-  if (fiveHourMode === "exhausted") return near ? ` 5h limit reached, ${soon}: start no new subagents until then.` : " 5h limit reached: start no new subagents.";
+  if (fiveHourMode === "tight") return near ? "" : ` ${QUOTES.fiveTight[0]}.`;
+  if (fiveHourMode === "out") return near ? ` 5h nearly out, but it ${soon}: small steps and no new subagents until then.` : ` ${QUOTES.fiveOut[0]}.`;
+  if (fiveHourMode === "exhausted") return near ? ` ${QUOTES.fiveReached[0]}, ${soon}: start no new subagents until then.` : ` ${QUOTES.fiveReached[0]}: start no new subagents.`;
   return "";
 }
 
-const HARD_TEXT = " Hard tasks: plan and review one effort level up.";
-const DOWN_TEXT = " Session model: if yours is dearer than the build model, build in a subagent too, and tell the user once to switch model.";
+const HARD_TEXT = ` ${QUOTES.hard[0]}.`;
+const DOWN_TEXT = ` ${QUOTES.down[0]}, build in a subagent too, and tell the user once to switch model.`;
 
 function whenOutText(whenOut) {
-  if (whenOut === "lean") return " For a large task, go on lean and say so in one line.";
-  if (whenOut === "wait") return " Do not start a large task: tell the user when the limit resets.";
-  return " Before a large task, ask the user once: go on lean, or wait for the reset.";
+  if (whenOut === "lean") return ` ${QUOTES.whenOutLean[0]}.`;
+  if (whenOut === "wait") return ` ${QUOTES.whenOutWait[0]}.`;
+  return ` ${QUOTES.whenOutAsk[0]}.`;
 }
 
 /**
@@ -612,29 +720,39 @@ function rolePlan(cfg, fableMode, weeklyMode, five, blind = false) {
 }
 
 /**
- * The line, from its parts. When it would pass the cap, the least needed parts go first: the hard
- * task note, the session model note, the day note, then the text of a failed check (`note`, which
- * sits inside `head` or `age`). Last, the delegate sentence takes its short form: it is never left
- * out, because a line without it means "no delegation" to the skill. So the instructions at the end
- * are never cut. The target leaves room for the agent hook's longer first words.
+ * The line, from its parts. When it would pass the cap, the least needed parts go first, in
+ * FIT_DROP order: the others note, the hard task note, the fan-out sentence, the session model note,
+ * the day note, the text of a failed check (`note`, which sits inside `head` or `age`), the context
+ * nudge. Then the delegate sentence takes its short form: it is never left out, because a line
+ * without it means "no delegation" to the skill. Last, the "on pace for N%" notes in the head go.
+ * Never dropped: the roles, the 5h advice or pause sentence, the resume sentence, the when_out
+ * sentence and the tell sentence. The target leaves room for the agent hook's longer first words.
+ *
+ * `slots` holds the 1.4.0 sentences ({ others, fanout, pause, resume, nudge }), each "" when it does
+ * not show. Returns { line, said }: said.nudge and said.resume are true only when that sentence is on
+ * the final line.
  */
-const FIT_LINE = MAX_LINE - 8;
-function fitLine(head, day, age, p, tell, note = "") {
-  const drop = { hard: p.hard, down: p.down, day, note, delegate: p.delegate };
-  const cut = (s) => (note && !drop.note ? s.replace(note, "") : s);
-  const build = () => `${cut(head)}${drop.day}${cut(age)} ${rolesText(p.roles, p.effort)}${drop.delegate}${drop.hard}${drop.down}${p.advice}${p.ask}${tell}`;
-  for (const k of ["hard", "down", "day", "note", "delegate"]) {
+export const FIT_LINE = MAX_LINE - 8;
+export const FIT_DROP = Object.freeze(["others", "hard", "fanout", "down", "day", "note", "nudge", "delegate", "pace"]);
+function fitLine(head, day, age, p, tell, note = "", slots = {}) {
+  const s = { others: "", fanout: "", pause: "", resume: "", nudge: "", ...slots };
+  const drop = { others: s.others, hard: p.hard, fanout: s.fanout, down: p.down, day, note, nudge: s.nudge, delegate: p.delegate, pace: true };
+  const cut = (t) => (note && !drop.note ? t.replace(note, "") : t);
+  // The pace-note strip ("pace") is a no-op until W1.1 builds it.
+  const build = () => `${cut(head)}${drop.day}${cut(age)} ${rolesText(p.roles, p.effort)}${drop.delegate}${drop.fanout}${drop.others}${drop.hard}${drop.down}${p.advice}${s.pause}${s.resume}${p.ask}${drop.nudge}${tell}`;
+  for (const k of FIT_DROP) {
     if (build().length <= FIT_LINE) break;
+    if (k === "pace") continue;
     drop[k] = k === "delegate" ? p.delegateShort : "";
   }
-  return clean(build());
+  return { line: clean(build()), said: { nudge: Boolean(drop.nudge), resume: Boolean(s.resume) } };
 }
 
 /** The delegate sentence. The short form is for a line that is full: it starts with the same words. */
 function delegateText(delegate, short = false) {
-  if (delegate === "always") return short ? " Every task: plan first, then review in a subagent." : " Every task: plan on the plan model, then review in a subagent.";
+  if (delegate === "always") return short ? " Every task: plan first, then review in a subagent." : ` ${QUOTES.delegateAlways[0]}.`;
   if (delegate === "spawn_only") return "";
-  return short ? " Medium and large tasks: review in a subagent; large: plan first." : " Medium and large tasks: review in a subagent; for large ones, plan on the plan model first.";
+  return short ? " Medium and large tasks: review in a subagent; large: plan first." : ` ${QUOTES.delegateBigger[0]}.`;
 }
 
 /**
@@ -684,13 +802,34 @@ export function clean(s) {
 
 export const isoSeconds = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-/** The whole budget: what budget.json holds and what the hook prints. */
-export function buildBudget(limits, config, nowMs, history = null) {
+/** No sentence said: what `said` holds when the line carries neither the nudge nor the resume sentence. */
+const SAID_NONE = Object.freeze({ nudge: false, resume: false });
+
+/**
+ * The 1.4.0 sentences for the line, from `extra` (section 4.7 of the 1.4.0 plan). Every module adds
+ * its own slice; callers pass what they have, and an absent slot shows nothing:
+ * - extra.slotsFor: ({ used, resetsInMin, mode, cap }) => N | null, from costs.onHook.
+ * - extra.others: { sessions, agents } | null, from sessions.onHook.
+ * - extra.pause: { flagged, used, wake, answer, deniedAny, resumeDue }, from pause.onHook.
+ * - extra.context: { used, due } | null, from records.onHook.
+ * W0.1 keeps every slot empty, so the line is as in 1.3.0. W1.1 fills them.
+ */
+function extraSlots(cfg, extra) {
+  return { others: "", fanout: "", pause: "", resume: "", nudge: "" };
+}
+
+/**
+ * The whole budget: what budget.json holds and what the hook prints. `extra` carries the slices the
+ * feature modules give (see extraSlots). `said` tells the hook which of the nudge and resume sentences
+ * survived fitLine, so each module can record what was said.
+ */
+export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
   const cfg = config ?? resolveConfig(null);
   // Switched off by the user: no roles, no advice, nothing to tell. The reading is not looked at.
   if (cfg.enabled === "off") {
-    return { schema_version: 1, at: isoSeconds(nowMs), limits_fetched_at: limits?.fetched_at ?? null, status: "off", five_hour: null, seven_day: null, fable: null, pace_source: "off", day: null, roles: null, effort: null, alert: false, care: "", line: OFF_LINE };
+    return { schema_version: 1, at: isoSeconds(nowMs), limits_fetched_at: limits?.fetched_at ?? null, status: "off", five_hour: null, seven_day: null, fable: null, pace_source: "off", day: null, roles: null, effort: null, alert: false, care: "", line: OFF_LINE, said: { ...SAID_NONE } };
   }
+  const slots = extraSlots(cfg, extra ?? {});
   const status = readingStatus(limits, nowMs);
   const base = { schema_version: 1, at: isoSeconds(nowMs), limits_fetched_at: limits?.fetched_at ?? null, status };
 
@@ -723,8 +862,8 @@ export function buildBudget(limits, config, nowMs, history = null) {
       status === "stale"
         ? `reading is stale (last good reading ${longUntil(Math.max(0, Math.round(ageMs(limits.fetched_at, nowMs) / 60_000)))} ago${lastSeen}${fail.note})`
         : `no usage reading yet${fail.note}`;
-    const line = fitLine(`Budget: ${what}. Fallback:`, "", "", p, tellText(cfg.problems, fail.failing), fail.note);
-    return { ...base, five_hour: null, seven_day: null, fable: null, pace_source: paceSource(cfg, history), day: null, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line };
+    const { line, said } = fitLine(`Budget: ${what}. Fallback:`, "", "", p, tellText(cfg.problems, fail.failing), fail.note, slots);
+    return { ...base, five_hour: null, seven_day: null, fable: null, pace_source: paceSource(cfg, history), day: null, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line, said };
   }
 
   const paceOn = cfg.pace !== "off";
@@ -767,8 +906,8 @@ export function buildBudget(limits, config, nowMs, history = null) {
   const ageMin = Math.round(ageMs(limits.fetched_at, nowMs) / 60_000);
   const age = ageMs(limits.fetched_at, nowMs) > REFRESH_AFTER_MS ? ` Reading ${ageMin} min old${fail.note}.` : "";
   const head = `Budget: ${windowText("5h", five_hour, true)} · ${windowText("week", seven_day, true)} · ${windowText("Fable", fable, false)}.`;
-  const line = fitLine(head, dayText(day), age, p, tellText(cfg.problems, Boolean(age) && fail.failing), fail.note);
-  return { ...base, five_hour, seven_day, fable, pace_source: pattern ? pattern.source : paceOn ? "straight line" : "off", day, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line };
+  const { line, said } = fitLine(head, dayText(day), age, p, tellText(cfg.problems, Boolean(age) && fail.failing), fail.note, slots);
+  return { ...base, five_hour, seven_day, fable, pace_source: pattern ? pattern.source : paceOn ? "straight line" : "off", day, roles: p.roles, effort: p.effort, alert: Boolean(p.care), care: p.care, line, said };
 }
 
 /** Where weekly pace comes from: "readings", "transcripts", "straight line" or "off". */

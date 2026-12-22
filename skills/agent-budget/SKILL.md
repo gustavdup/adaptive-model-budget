@@ -105,6 +105,12 @@ A "Budget update" that arrives after a subagent call replaces the earlier line. 
    - "5h nearly out: finish what is running; one subagent at a time, no plan or final check": plan yourself and skip the final check. A review subagent is still fine. A build or mechanical subagent only when its model is cheaper than yours; otherwise do that work yourself. The line's effort is already lower: use it as it is.
    - "5h nearly out, but it resets in …": the reset is close, so waiting beats cutting corners. Do the small steps yourself (read, plan, small edits) and start subagents once the reset has passed. Do not lower models or effort for it.
    - "5h limit reached": start no new subagents. When the line gives the reset time, say it to the user in one line.
+   - "Parallel agents: up to 6.": start at most that many subagents at once.
+   - "5h at 96%: ask the user once: pause the subagents until 14:07, or let them run?": ask that one question and start no subagent until the user answers. Yes: run `pause on`. No, or no answer in the user's next message: run `pause off`.
+   - "5h at 96%: subagents must checkpoint and stop; start none. Resume after 14:07.": start no subagents. Running ones write their checkpoint and stop. Resume after the time given.
+   - "5h limit has reset: resume the paused agents from their progress files.": for each progress file without `DONE`, start a fresh agent from it.
+   - "Context 68%: update the session record now.": update the session record before you go on.
+   - "2 other sessions, 3 agents running.": other Claude Code sessions on this machine, and the agents they run. They share the limits and the fan-out cap. With no "Parallel agents" sentence, run one subagent at a time.
 7. **Decide yourself; ask only when the line says so.** The line has already weighed the limits, their pace and their reset times. Do not ask the user about models, effort or cost on your own account. The line has one sentence for a large task while the 5h or weekly limit is nearly out. It follows the user's `when_out` setting:
    - "Before a large task, ask the user once: go on lean, or wait for the reset": ask one short question before you start a large task. Give the reset time from the line (both, when the 5h and the weekly limit are nearly out). Lean means the line as it stands: its models, its effort and its advice. Ask once per task, not again on later prompts. Small and medium tasks: just go on.
    - "For a large task, go on lean and say so in one line": do not ask. Follow the line and say in one line that limits are low.

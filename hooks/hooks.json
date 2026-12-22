@@ -1,5 +1,5 @@
 {
-  "description": "Adds the model-budget Budget line to every prompt. Prints the last reading at once and refreshes it in the background when it is over 15 minutes old. After a subagent call, gives the line again when a limit needs care.",
+  "description": "Adds the model-budget Budget line to every prompt. Prints the last reading at once and refreshes it in the background when it is over 15 minutes old. After a subagent call, gives the line again when a limit needs care. The 1.4.0 hooks track subagents, pause them near the 5h limit and help after a compaction; each fails open.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -19,6 +19,65 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs\" agent-hook 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/gate.mjs\" 2>/dev/null || true",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" agent-start 2>/dev/null || true",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" agent-stop 2>/dev/null || true",
+            "timeout": 30,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" session-start 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/hook-entry.mjs\" pre-compact 2>/dev/null || true",
             "timeout": 5
           }
         ]
