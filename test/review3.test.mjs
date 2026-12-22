@@ -2,7 +2,7 @@
 // the scan timeout, show without a fresh reading, and the job install and removal with a fake crontab.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeEnv, tempDir } from "./safe-env.mjs";
+import { assertMode, safeEnv, tempDir, winSkip } from "./safe-env.mjs";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -116,7 +116,7 @@ test("the job copy is only ever replaced by a newer version", () => {
 test("the copied scripts are private and complete", () => {
   const dir = tmp();
   copyScripts(dir, SRC);
-  for (const f of readdirSync(join(dir, "bin"))) assert.equal(statSync(join(dir, "bin", f)).mode & 0o777, 0o600, f);
+  for (const f of readdirSync(join(dir, "bin"))) assertMode(join(dir, "bin", f), 0o600, f);
   assert.equal(readdirSync(join(dir, "bin")).some((f) => f.endsWith(".tmp")), false);
 });
 
@@ -171,11 +171,13 @@ esac
   return { bin, file };
 }
 
-test("job on and off on Linux touch only the model-budget line", () => {
+test("job on and off on Linux touch only the model-budget line", winSkip("the fake crontab is a shell script"), () => {
   const { bin, file } = fakeCrontab();
   writeFileSync(file, "0 1 * * * backup\n");
   const saved = process.env.PATH;
+  const savedNoJob = process.env.MODEL_BUDGET_NO_JOB;
   process.env.PATH = bin;
+  delete process.env.MODEL_BUDGET_NO_JOB; // this test drives the fake crontab on purpose
   try {
     const dir = tmp();
     const msg = installJob({ dir, claude: "/x/claude", node: process.execPath, sourceDir: SRC, platform: "linux", home: tmp(), configDir: null });
@@ -192,6 +194,8 @@ test("job on and off on Linux touch only the model-budget line", () => {
     assert.equal(existsSync(join(dir, "bin")), false);
   } finally {
     process.env.PATH = saved;
+    if (savedNoJob === undefined) delete process.env.MODEL_BUDGET_NO_JOB;
+    else process.env.MODEL_BUDGET_NO_JOB = savedNoJob;
   }
 });
 

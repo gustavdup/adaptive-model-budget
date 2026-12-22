@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeEnv, tempDir } from "./safe-env.mjs";
+import { assertMode, safeEnv, tempDir } from "./safe-env.mjs";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,7 +74,7 @@ test("refresh writes limits.json and budget.json with mode 0600", async () => {
   const fake = async (prev) => ({ ok: true, file: freshLimits(0) });
   const r = await refresh(dir, { fetch: fake });
   assert.equal(r.ran, true);
-  for (const f of ["limits.json", "budget.json"]) assert.equal(statSync(join(dir, f)).mode & 0o777, 0o600);
+  for (const f of ["limits.json", "budget.json"]) assertMode(join(dir, f), 0o600);
   assert.equal(JSON.parse(readFileSync(join(dir, "budget.json"), "utf8")).status, "fresh");
   assert.equal(existsSync(join(dir, "refresh.lock")), false);
 });
@@ -151,7 +151,7 @@ test("CLI config set, show and reset round trip", () => {
   let r = cli(dir, "config", "set", "open.plan=sonnet");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Plan sonnet/);
-  assert.equal(statSync(join(dir, "config.json")).mode & 0o777, 0o600);
+  assertMode(join(dir, "config.json"), 0o600);
   r = cli(dir, "config", "set", "open.plan=gpt");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /model must be/);
