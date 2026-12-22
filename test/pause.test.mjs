@@ -1,0 +1,462 @@
+// Pause near the 5h limit and resume after the reset (items 3 and 4): pause.mjs and gate.mjs.
+// Temp folders only. The gate runs as a child process through safeEnv; its slow path (gateRun) is
+// also driven in process, with a fake background refresh.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { writeAtomic } from "../skills/agent-budget/scripts/files.mjs";
+import {
+  GRACE_CALLS, GRACE_MS, PAUSE_CHANNEL, R1, R2, START_NOTE, agentStart, gateDecision, gateRun, onHook, onRefresh, parseGrace, parsePause, pauseCommand, pauseState,
+  pauseWindows, showLines, wakeTime,
+} from "../skills/agent-budget/scripts/pause.mjs";
+import { safeEnv, tempDir, winSkip } from "./safe-env.mjs";
+
+const GATE = fileURLToPath(new URL("../skills/agent-budget/scripts/gate.mjs", import.meta.url));
+const NOW = Date.parse("2026-12-23T12:00:00Z");
+const RESET = "2026-12-23T14:03:00Z"; // 2 h 3 min away
+const MIN = 60_000;
+
+const cfgOf = (raw = {}) => resolveConfig(raw);
+const limitsOf = (used, { reset = RESET, fetchedAt = new Date(NOW - MIN).toISOString() } = {}) => ({
+  version: 1,
+  fetched_at: fetchedAt,
+  fable_fetched_at: fetchedAt,
+  five_hour: { used, resets_at: reset },
+  seven_day: { used: 20, resets_at: "2026-12-28T00:00:00Z" },
+  fable: null,
+  last_error: null,
+});
+const flaggedPause = (answer = null, window = RESET) => ({ v: 1, window, highReads: 2, flagged: true, answer });
+
+/** A config folder with the given files. */
+function setup({ config, limits, pause, grace } = {}) {
+  const dir = join(tempDir(), "cfg");
+  mkdirSync(dir, { recursive: true });
+  if (config) writeAtomic(join(dir, "config.json"), config);
+  if (limits) writeAtomic(join(dir, "limits.json"), limits);
+  if (pause) writeAtomic(join(dir, "pause.json"), pause);
+  if (grace) writeAtomic(join(dir, "grace.json"), grace);
+  return dir;
+}
+/** A project folder: a git repo (a `.git` folder) or not. */
+function project(repo) {
+  const root = tempDir("model-budget-proj-");
+  if (repo) mkdirSync(join(root, ".git", "info"), { recursive: true });
+  const cwd = join(root, "src");
+  mkdirSync(cwd);
+  return { root, cwd };
+}
+const readJ = (p) => JSON.parse(readFileSync(p, "utf8"));
+const ctxOf = (dir, extra = {}) => ({ dir, cfg: cfgOf(), limits: limitsOf(96), nowMs: NOW, env: {}, cwd: null, platform: process.platform, input: null, args: [], others: null, ...extra });
+const gate = (dir, input, env = {}) => spawnSync(process.execPath, [GATE], { encoding: "utf8", env: safeEnv(dir, env), input: typeof input === "string" ? input : JSON.stringify(input), timeout: 10_000 });
+
+// ---------- pause.json and the two-reading rule ----------
+
+test("parsePause keeps a good file and empties a bad one", () => {
+  assert.deepEqual(parsePause(flaggedPause("yes")), flaggedPause("yes"));
+  for (const bad of [null, [], "x", { v: 2 }, { window: RESET }]) assert.deepEqual(parsePause(bad), { v: 1, window: null, highReads: 0, flagged: false, answer: null });
+  assert.deepEqual(parsePause({ v: 1, window: "nope", highReads: -1, flagged: "yes", answer: "maybe" }), { v: 1, window: null, highReads: 0, flagged: false, answer: null });
+});
+
+test("pauseWindows: one odd high reading sets nothing, the second in a row does", () => {
+  const cfg = cfgOf();
+  const low = limitsOf(70);
+  const p1 = pauseWindows(null, limitsOf(96), cfg, low);
+  assert.equal(p1.flagged, false, "a jump from 70 to 96 is one odd answer");
+  assert.equal(p1.highReads, 1);
+  assert.equal(p1.window, RESET);
+  const p2 = pauseWindows(p1, limitsOf(96), cfg, limitsOf(96));
+  assert.equal(p2.flagged, true);
+  // A reading under the level resets the count; the flag set before stays for the window.
+  const p3 = pauseWindows(p1, limitsOf(80), cfg, limitsOf(96));
+  assert.deepEqual([p3.highReads, p3.flagged], [0, false]);
+});
+
+test("pauseWindows: the last reading within 10 points of the level flags at once", () => {
+  const cfg = cfgOf();
+  assert.equal(pauseWindows(null, limitsOf(95), cfg, limitsOf(85)).flagged, true);
+  assert.equal(pauseWindows(null, limitsOf(95), cfg, limitsOf(84)).flagged, false);
+  // The last reading from another window does not count.
+  assert.equal(pauseWindows(null, limitsOf(95), cfg, limitsOf(94, { reset: "2026-12-23T09:00:00Z" })).flagged, false);
+  // The level is the higher of limit_auto_pause_at and thresholds.out.
+  const high = cfgOf({ limit_auto_pause_at: 80, thresholds: { out: 97 } });
+  assert.equal(pauseWindows(null, limitsOf(96), high, limitsOf(96)).highReads, 0);
+});
+
+test("pauseWindows: a new window starts empty, the same window keeps the answer", () => {
+  const cfg = cfgOf();
+  const same = pauseWindows(flaggedPause("yes"), limitsOf(97, { reset: "2026-12-23T14:03:40Z" }), cfg, limitsOf(96));
+  assert.deepEqual([same.flagged, same.answer, same.highReads], [true, "yes", 3]);
+  const next = pauseWindows(flaggedPause("yes"), limitsOf(5, { reset: "2026-12-23T19:03:00Z" }), cfg, limitsOf(96));
+  assert.deepEqual(next, { v: 1, window: "2026-12-23T19:03:00Z", highReads: 0, flagged: false, answer: null });
+  // No 5h window in the reading: keep what we had.
+  assert.deepEqual(pauseWindows(flaggedPause("no"), { ...limitsOf(1), five_hour: null }, cfg), flaggedPause("no"));
+});
+
+test("onRefresh writes pause.json on a good check only, and keeps a stored answer", async () => {
+  const dir = setup({ pause: { v: 1, window: RESET, highReads: 1, flagged: false, answer: "yes" } });
+  await onRefresh({ ...ctxOf(dir), limits: limitsOf(96), prev: limitsOf(60), ok: false });
+  assert.equal(readJ(join(dir, "pause.json")).highReads, 1, "a failed check changes nothing");
+  await onRefresh({ ...ctxOf(dir), limits: limitsOf(96), prev: limitsOf(60), ok: true });
+  assert.deepEqual(readJ(join(dir, "pause.json")), { v: 1, window: RESET, highReads: 2, flagged: true, answer: "yes" });
+});
+
+// ---------- wakeTime ----------
+
+test("wakeTime: the reset plus 4 minutes, never on :00 or :30, right across midnight, fixed tz", () => {
+  assert.equal(wakeTime(Date.parse("2026-12-23T14:03:00Z"), "UTC"), "14:07");
+  assert.equal(wakeTime(Date.parse("2026-12-23T13:56:00Z"), "UTC"), "14:01");
+  assert.equal(wakeTime(Date.parse("2026-12-23T13:26:00Z"), "UTC"), "13:31");
+  assert.equal(wakeTime(Date.parse("2026-12-23T23:56:00Z"), "UTC"), "00:01");
+  assert.equal(wakeTime(Date.parse("2026-12-23T23:58:10Z"), "UTC"), "00:03", "seconds round up");
+  assert.equal(wakeTime(Date.parse("2026-12-23T14:03:00Z"), "Asia/Kolkata"), "19:37");
+  assert.equal(wakeTime(Date.parse("2026-12-23T14:03:00Z"), "Africa/Johannesburg"), "16:07");
+  assert.match(wakeTime(Date.parse("2026-12-23T14:03:00Z"), "Not/AZone"), /^\d\d:\d\d$/, "a bad tz falls back to local time");
+  for (let m = 0; m < 24 * 60; m += 7) {
+    for (const tz of ["UTC", "Asia/Kolkata", "America/St_Johns"]) {
+      const w = wakeTime(Date.parse("2026-12-23T00:00:30Z") + m * MIN, tz);
+      assert.match(w, /^([01]\d|2[0-3]):[0-5]\d$/);
+      assert.ok(!w.endsWith(":00") && !w.endsWith(":30"), `${tz} ${w}`);
+    }
+  }
+});
+
+// ---------- pauseState and gateDecision ----------
+
+test("pauseState: active only when flagged, approved, not near the reset, and the budget on", () => {
+  const ask = cfgOf();
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(96), ask, NOW).active, true);
+  assert.equal(pauseState(flaggedPause(null), limitsOf(96), ask, NOW).active, false, "ask with no answer");
+  assert.equal(pauseState(flaggedPause("no"), limitsOf(96), ask, NOW).active, false, "ask, the user said no");
+  assert.equal(pauseState(flaggedPause(null), limitsOf(96), cfgOf({ limit_auto_pause: "on" }), NOW).active, true, "on pauses without asking");
+  assert.equal(pauseState(flaggedPause("no"), limitsOf(96), cfgOf({ limit_auto_pause: "on" }), NOW).active, false, "on, but the user said no");
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(96), cfgOf({ limit_auto_pause: "off" }), NOW).active, false, "off never pauses");
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(96), cfgOf({ enabled: "off" }), NOW).active, false, "budget off");
+  assert.equal(pauseState({ ...flaggedPause("yes"), flagged: false }, limitsOf(96), ask, NOW).active, false, "not flagged");
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(90), ask, NOW).active, false, "under the level");
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(96), ask, Date.parse(RESET) - 20 * MIN).active, false, "reset 20 min away");
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(96), ask, Date.parse(RESET) - 21 * MIN).active, true);
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(96), ask, Date.parse(RESET) + 1).active, false, "after the reset");
+  assert.equal(pauseState(flaggedPause("yes", "2026-12-23T09:00:00Z"), limitsOf(96), ask, NOW).active, false, "flag from another window");
+  assert.equal(pauseState(flaggedPause("yes"), limitsOf(100), ask, NOW).active, true, "an approved pause stays in force at 100 %");
+  assert.equal(pauseState(flaggedPause("yes"), null, ask, NOW).active, false, "no reading");
+  const s = pauseState(flaggedPause("yes"), limitsOf(96), ask, NOW);
+  assert.equal(s.used, 96);
+  assert.match(s.wake, /^\d\d:\d\d$/);
+});
+
+test("gateDecision: R1 first, then 6 grace calls, then R2", () => {
+  const state = pauseState(flaggedPause("yes"), limitsOf(96.4), cfgOf(), NOW);
+  const input = { agent_id: "a1", tool_name: "Bash" };
+  let d = gateDecision(state, null, input, NOW);
+  assert.deepEqual([d.reason, d.first], [R1(96), true]);
+  assert.match(d.reason, /^Budget pause: the 5h limit is at 96%\. Write "PAUSED next: <step>" to your progress file now\./);
+  let g = d.grace;
+  for (let i = 1; i <= GRACE_CALLS; i++) {
+    d = gateDecision(state, g, input, NOW + i * 1000);
+    assert.equal(d.reason, null, `grace call ${i}`);
+    g = d.grace;
+  }
+  d = gateDecision(state, g, input, NOW + 10_000);
+  assert.equal(d.reason, R2(96));
+  // By time: 3 minutes end the grace even with calls left.
+  const g1 = gateDecision(state, null, input, NOW).grace;
+  assert.equal(gateDecision(state, g1, input, NOW + GRACE_MS - 1).reason, null);
+  assert.equal(gateDecision(state, g1, input, NOW + GRACE_MS).reason, R2(96));
+  // Another agent starts its own grace.
+  assert.equal(gateDecision(state, g, { agent_id: "a2" }, NOW).first, true);
+  // gateDecision is pure.
+  assert.deepEqual(g1.agents.a1, { first: NOW, n: 0 });
+});
+
+test("gateDecision: no deny unless every condition holds", () => {
+  const on = pauseState(flaggedPause("yes"), limitsOf(96), cfgOf(), NOW);
+  assert.ok(gateDecision(on, null, { agent_id: "a1" }, NOW));
+  for (const input of [{}, { agent_id: "" }, { agent_id: 5 }, { agent_type: "t1" }, null]) assert.equal(gateDecision(on, null, input, NOW), null, JSON.stringify(input));
+  assert.equal(gateDecision({ ...on, active: false }, null, { agent_id: "a1" }, NOW), null);
+  // Grace from an older window does not carry over.
+  const old = { v: 1, window: "2026-12-23T09:00:00Z", agents: { a1: { first: NOW - 10 * MIN, n: 6 } }, pauseFiles: [], roots: [], resumed: [] };
+  assert.equal(gateDecision(on, old, { agent_id: "a1" }, NOW).first, true);
+});
+
+test("parseGrace keeps only PAUSE files in a checkpoint folder", () => {
+  const g = parseGrace({
+    v: 1,
+    window: RESET,
+    agents: { a1: { first: NOW, n: 2 }, "bad key!": { first: NOW, n: 1 }, a2: { first: "x", n: 1 } },
+    pauseFiles: ["/etc/passwd", "/x/.session/agents/PAUSE", "/c/progress/slug-1/PAUSE", "relative/.session/agents/PAUSE", "/x/other/PAUSE", "/x/.session/agents/PAUSE"],
+    roots: ["/x", "rel", 5],
+    resumed: [],
+  });
+  assert.deepEqual(Object.keys(g.agents), ["a1"]);
+  assert.deepEqual(g.pauseFiles, ["/x/.session/agents/PAUSE", "/c/progress/slug-1/PAUSE"]);
+  assert.deepEqual(g.roots, ["/x"]);
+  assert.deepEqual(parseGrace("nope").agents, {});
+});
+
+// ---------- gateRun (the slow path, in process) ----------
+
+test("gateRun denies with every condition true, writes PAUSE in the repo's checkpoint folder", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const { root, cwd } = project(true);
+  const out = gateRun(dir, { agent_id: "a1", tool_name: "Bash", cwd }, { nowMs: NOW });
+  const j = JSON.parse(out);
+  assert.deepEqual(j, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: R1(96) } });
+  const pauseFile = join(root, ".session", "agents", "PAUSE");
+  assert.ok(existsSync(pauseFile));
+  assert.match(readFileSync(pauseFile, "utf8"), /^Budget pause until \d\d:\d\d\./);
+  assert.match(readFileSync(join(root, ".git", "info", "exclude"), "utf8"), /^\.session\/$/m);
+  const g = readJ(join(dir, "grace.json"));
+  assert.deepEqual([g.window, g.pauseFiles, g.roots, Object.keys(g.agents)], [RESET, [pauseFile], [root], ["a1"]]);
+  assert.ok(existsSync(join(dir, "seen.json")));
+  // The grace calls are allowed and counted, then R2.
+  for (let i = 1; i <= GRACE_CALLS; i++) assert.equal(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW + i }), "");
+  assert.equal(readJ(join(dir, "grace.json")).agents.a1.n, GRACE_CALLS);
+  assert.equal(JSON.parse(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW + 10 })).hookSpecificOutput.permissionDecisionReason, R2(96));
+});
+
+test("gateRun writes PAUSE in the config folder's progress/<slug>/ outside a repo", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause(null), config: { limit_auto_pause: "on" } });
+  const { cwd } = project(false);
+  assert.ok(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW }));
+  const [file] = readJ(join(dir, "grace.json")).pauseFiles;
+  assert.ok(file.startsWith(join(dir, "progress")), file);
+  assert.ok(existsSync(file));
+});
+
+test("gateRun allows when any condition is off, and off exits before reading anything", () => {
+  const { cwd } = project(true);
+  const cases = [
+    [{ limits: limitsOf(96), pause: flaggedPause(null) }, "ask, no answer"],
+    [{ limits: limitsOf(96), pause: flaggedPause("no") }, "ask, no"],
+    [{ limits: limitsOf(96), pause: { ...flaggedPause("yes"), flagged: false } }, "not flagged"],
+    [{ limits: limitsOf(96, { reset: new Date(NOW + 15 * MIN).toISOString() }), pause: flaggedPause("yes", new Date(NOW + 15 * MIN).toISOString()) }, "near the reset"],
+    [{ limits: limitsOf(96), pause: flaggedPause("yes"), config: { enabled: "off" } }, "budget off"],
+    [{ pause: flaggedPause("yes") }, "no reading"],
+  ];
+  for (const [files, why] of cases) {
+    const dir = setup(files);
+    assert.equal(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW }), "", why);
+    assert.ok(!existsSync(join(dir, "grace.json")), why);
+  }
+  const off = setup({ limits: limitsOf(96), pause: flaggedPause("yes"), config: { limit_auto_pause: "off" } });
+  assert.equal(gateRun(off, { agent_id: "a1", cwd }, { nowMs: NOW }), "");
+  assert.ok(!existsSync(join(off, "seen.json")), "off exits before the stamp");
+  // agent_type alone (a session started with --agent) is never gated.
+  const yes = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  assert.equal(gateRun(yes, { agent_type: "t1", cwd }, { nowMs: NOW }), "");
+});
+
+test("a gate write racing `pause off` never brings the pause back", async () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const { root, cwd } = project(true);
+  // pause off lands between the gate's read and its write.
+  const out = gateRun(dir, { agent_id: "a1", cwd }, {
+    nowMs: NOW,
+    afterRead: () => writeAtomic(join(dir, "pause.json"), flaggedPause("no")),
+  });
+  assert.equal(out, "", "the call is allowed");
+  assert.ok(!existsSync(join(root, ".session", "agents", "PAUSE")), "no PAUSE left behind");
+  assert.deepEqual(readJ(join(dir, "grace.json")).pauseFiles, []);
+  assert.equal(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW + 1 }), "");
+  // And in order: a deny, then pause off, removes PAUSE and clears grace.
+  const dir2 = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  assert.ok(gateRun(dir2, { agent_id: "a1", cwd }, { nowMs: NOW }));
+  assert.ok(existsSync(join(root, ".session", "agents", "PAUSE")));
+  const r = await pauseCommand({ ...ctxOf(dir2), args: ["off"] });
+  assert.equal(r.code, 0);
+  assert.ok(!existsSync(join(root, ".session", "agents", "PAUSE")));
+  assert.deepEqual(readJ(join(dir2, "grace.json")).agents, {});
+  assert.equal(gateRun(dir2, { agent_id: "a1", cwd }, { nowMs: NOW + 1 }), "");
+});
+
+test("gateRun starts a background refresh when the reading is old and 5h tight, at most once in 5 minutes", () => {
+  const { cwd } = project(true);
+  const old = new Date(NOW - 6 * MIN).toISOString();
+  const runs = (files, nowMs = NOW) => {
+    const dir = setup(files);
+    let n = 0;
+    gateRun(dir, { agent_id: "a1", cwd }, { nowMs, spawnRefresh: () => n++ });
+    return { n, dir };
+  };
+  const first = runs({ limits: limitsOf(80, { fetchedAt: old }) });
+  assert.equal(first.n, 1);
+  let n = 0;
+  gateRun(first.dir, { agent_id: "a2", cwd }, { nowMs: NOW + MIN, spawnRefresh: () => n++ });
+  assert.equal(n, 0, "the gate started one under 5 minutes ago");
+  gateRun(first.dir, { agent_id: "a2", cwd }, { nowMs: NOW + 6 * MIN, spawnRefresh: () => n++ });
+  assert.equal(n, 1);
+  assert.equal(runs({ limits: limitsOf(80, { fetchedAt: new Date(NOW - 4 * MIN).toISOString() }) }).n, 0, "reading under 5 min old");
+  assert.equal(runs({ limits: limitsOf(60, { fetchedAt: old }) }).n, 0, "5h not tight");
+  assert.equal(runs({ limits: { ...limitsOf(80, { fetchedAt: old }), last_error: { at: new Date(NOW - 2 * MIN).toISOString(), message: "x", count: 1 } } }).n, 0, "a check failed 2 min ago");
+  const locked = setup({ limits: limitsOf(80, { fetchedAt: old }) });
+  writeFileSync(join(locked, "refresh.lock"), "x");
+  let m = 0;
+  gateRun(locked, { agent_id: "a1", cwd }, { nowMs: Date.now(), spawnRefresh: () => m++ });
+  assert.equal(m, 0, "a check is running");
+});
+
+// ---------- the hook: PAUSE removal, resume ----------
+
+test("onHook removes PAUSE files after the reset and gives the resume sentence once per project", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const a = project(true);
+  const b = project(true);
+  assert.ok(gateRun(dir, { agent_id: "a1", cwd: a.cwd }, { nowMs: NOW }));
+  const file = join(a.root, ".session", "agents", "PAUSE");
+  // While the pause is active: the file stays, no resume.
+  let h = onHook(ctxOf(dir, { cfg: cfgOf(), limits: limitsOf(96), nowMs: NOW + MIN, cwd: a.cwd }));
+  assert.ok(existsSync(file));
+  assert.deepEqual([h.extra.pause.deniedAny, h.extra.pause.resumeDue, h.extra.pause.flagged, h.extra.pause.answer, h.extra.pause.used], [true, false, true, "yes", 96]);
+  // After the reset: the file goes, the agents are forgotten, the roots kept.
+  const after = Date.parse(RESET) + 5 * MIN;
+  const next = limitsOf(3, { reset: "2026-12-23T19:03:00Z" });
+  h = onHook(ctxOf(dir, { limits: next, nowMs: after, cwd: b.cwd }));
+  assert.ok(!existsSync(file));
+  assert.equal(h.extra.pause.resumeDue, false, "another project gets no resume");
+  const g = readJ(join(dir, "grace.json"));
+  assert.deepEqual([g.pauseFiles, g.agents, g.roots], [[], {}, [a.root]]);
+  h = onHook(ctxOf(dir, { limits: next, nowMs: after, cwd: a.cwd }));
+  assert.equal(h.extra.pause.resumeDue, true);
+  h.said({ nudge: false, resume: false });
+  assert.equal(onHook(ctxOf(dir, { limits: next, nowMs: after, cwd: a.cwd })).extra.pause.resumeDue, true, "not said yet: still due");
+  h.said({ nudge: false, resume: true });
+  assert.equal(onHook(ctxOf(dir, { limits: next, nowMs: after + MIN, cwd: a.cwd })).extra.pause.resumeDue, false, "once per project");
+});
+
+test("onHook: no resume when no agent was denied; PAUSE removed when the pause ends early", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const a = project(true);
+  const h = onHook(ctxOf(dir, { limits: limitsOf(3, { reset: "2026-12-23T19:03:00Z" }), nowMs: Date.parse(RESET) + MIN, cwd: a.cwd }));
+  assert.deepEqual([h.extra.pause.resumeDue, h.extra.pause.deniedAny], [false, false]);
+  // The user changes the setting to off mid-pause: the next hook removes PAUSE.
+  assert.ok(gateRun(dir, { agent_id: "a1", cwd: a.cwd }, { nowMs: NOW }));
+  onHook(ctxOf(dir, { cfg: cfgOf({ limit_auto_pause: "off" }), nowMs: NOW + MIN, cwd: a.cwd }));
+  assert.ok(!existsSync(join(a.root, ".session", "agents", "PAUSE")));
+});
+
+test("onHook and showLines survive missing and bad files", () => {
+  const dir = setup();
+  writeFileSync(join(dir, "pause.json"), "{bad");
+  writeFileSync(join(dir, "grace.json"), "[]");
+  const h = onHook(ctxOf(dir, { limits: null }));
+  assert.deepEqual(h.extra.pause, { flagged: false, used: 0, wake: null, answer: null, deniedAny: false, resumeDue: false, active: false });
+  assert.ok(showLines(ctxOf(dir)).length >= 1);
+});
+
+// ---------- agent-start ----------
+
+test("agent-start: the note only while a pause is active (T1), or at the level for the file channel (T1c)", () => {
+  assert.equal(PAUSE_CHANNEL, "deny");
+  const active = setup({ pause: flaggedPause("yes") });
+  const r = agentStart(ctxOf(active));
+  assert.deepEqual(JSON.parse(r.out), { hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: START_NOTE } });
+  const asking = setup({ pause: flaggedPause(null) });
+  assert.deepEqual(agentStart(ctxOf(asking)), { out: "", code: 0 });
+  assert.ok(agentStart(ctxOf(asking), "file").out.includes(START_NOTE), "file channel: at the level is enough");
+  assert.equal(agentStart(ctxOf(asking, { limits: limitsOf(80) }), "file").out, "");
+  assert.equal(agentStart(ctxOf(asking, { cfg: cfgOf({ limit_auto_pause: "off" }) }), "file").out, "");
+  assert.equal(agentStart(ctxOf(active, { cfg: cfgOf({ enabled: "off" }) })).out, "");
+});
+
+// ---------- pause on, pause off ----------
+
+test("pause on and off store the answer for this window under the lock", async () => {
+  const dir = setup({ pause: { v: 1, window: RESET, highReads: 1, flagged: false, answer: null } });
+  const on = await pauseCommand({ ...ctxOf(dir, { limits: limitsOf(90) }), args: ["on"] });
+  assert.equal(on.code, 0);
+  assert.match(on.out, /^Pause on until \d\d:\d\d/);
+  assert.deepEqual(readJ(join(dir, "pause.json")), { v: 1, window: RESET, highReads: 1, flagged: false, answer: "yes" });
+  assert.ok(!existsSync(join(dir, "refresh.lock")), "the lock is released");
+  // A yes stored before the level takes effect when it is reached.
+  await onRefresh({ ...ctxOf(dir), limits: limitsOf(96), prev: limitsOf(90), ok: true });
+  assert.equal(pauseState(readJ(join(dir, "pause.json")), limitsOf(96), cfgOf(), NOW).active, true);
+  const off = await pauseCommand({ ...ctxOf(dir), args: ["off"] });
+  assert.equal(off.code, 0);
+  assert.equal(readJ(join(dir, "pause.json")).answer, "no");
+  // An answer from an older window is replaced.
+  const old = setup({ pause: flaggedPause("no", "2026-12-23T09:00:00Z") });
+  await pauseCommand({ ...ctxOf(old), args: ["on"] });
+  assert.deepEqual(readJ(join(old, "pause.json")), { v: 1, window: RESET, highReads: 0, flagged: false, answer: "yes" });
+});
+
+test("pause on and off are refused without a current reading, with off, or while a check holds the lock", async () => {
+  const dir = setup();
+  for (const limits of [null, limitsOf(96, { reset: new Date(NOW - MIN).toISOString() })]) {
+    const r = await pauseCommand({ ...ctxOf(dir, { limits }), args: ["on"] });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /No current 5h reading/);
+  }
+  const refused = await pauseCommand({ ...ctxOf(dir, { cfg: cfgOf({ limit_auto_pause: "off" }) }), args: ["on"] });
+  assert.equal(refused.code, 1);
+  assert.match(refused.out, /limit_auto_pause is off/);
+  assert.equal((await pauseCommand({ ...ctxOf(dir, { cfg: cfgOf({ limit_auto_pause: "off" }) }), args: ["off"] })).code, 0, "off is always allowed");
+  assert.equal((await pauseCommand({ ...ctxOf(dir, { cfg: cfgOf({ enabled: "off" }) }), args: ["on"] })).code, 1);
+  const locked = setup();
+  writeFileSync(join(locked, "refresh.lock"), "someone else\n");
+  const t0 = Date.now();
+  const r = await pauseCommand({ ...ctxOf(locked), args: ["on"] }, { lockWaitMs: 300 });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /check is running/);
+  assert.ok(Date.now() - t0 < 2_000);
+  assert.ok(!existsSync(join(locked, "pause.json")), "nothing written without the lock");
+  assert.equal(readFileSync(join(locked, "refresh.lock"), "utf8"), "someone else\n", "another run's lock is left alone");
+});
+
+test("pause off never removes a file that is not a PAUSE file in a checkpoint folder", async () => {
+  const keep = join(tempDir(), "keep.txt");
+  writeFileSync(keep, "x");
+  const dir = setup({ grace: { v: 1, window: RESET, agents: {}, pauseFiles: [keep], roots: [], resumed: [] } });
+  await pauseCommand({ ...ctxOf(dir), args: ["off"] });
+  assert.ok(existsSync(keep));
+});
+
+// ---------- gate.mjs as a child process ----------
+
+test("gate.mjs: no agent_id means exit 0, no output, no file read", winSkip("folder modes"), () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  chmodSync(dir, 0o000);
+  try {
+    for (const input of [{ session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } }, { agent_type: "t1", tool_name: "Bash" }, { tool_input: { command: 'echo "agent_id"' } }]) {
+      const r = gate(dir, input);
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], JSON.stringify(input));
+    }
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.ok(!existsSync(join(dir, "seen.json")));
+});
+
+test("gate.mjs denies a subagent's call with JSON at exit 0, and nothing in fixture mode", () => {
+  const dir = setup({ limits: limitsOf(96, { reset: new Date(Date.now() + 2 * 3_600_000).toISOString(), fetchedAt: new Date().toISOString() }), pause: flaggedPause("yes", new Date(Date.now() + 2 * 3_600_000).toISOString()) });
+  const { root, cwd } = project(true);
+  const input = { agent_id: "a1", agent_type: "general-purpose", tool_name: "Bash", cwd };
+  const r = gate(dir, input);
+  assert.equal(r.status, 0);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(j.hookSpecificOutput.permissionDecisionReason, /^Budget pause: the 5h limit is at 96%/);
+  assert.ok(existsSync(join(root, ".session", "agents", "PAUSE")));
+  const f = gate(dir, { ...input, agent_id: "a2" }, { EVAL_MODEL_BUDGET_FIXTURE: "open" });
+  assert.deepEqual([f.status, f.stdout], [0, ""]);
+  assert.equal(Object.keys(readJ(join(dir, "grace.json")).agents).length, 1, "fixture mode reads and writes nothing");
+});
+
+test("gate.mjs: bad stdin, 2 MB stdin, missing files, bad JSON give exit 0 and no output", () => {
+  const dir = setup();
+  const bad = setup();
+  writeFileSync(join(bad, "limits.json"), "{nope");
+  writeFileSync(join(bad, "pause.json"), "[1,2");
+  writeFileSync(join(bad, "config.json"), "x");
+  writeFileSync(join(bad, "grace.json"), "{}}");
+  const big = JSON.stringify({ agent_id: "a1", pad: "x".repeat(2 * 1024 * 1024) });
+  for (const [d, input] of [[dir, "not json"], [dir, '{"agent_id": '], [dir, ""], [dir, big], [dir, { agent_id: "a1" }], [bad, { agent_id: "a1", cwd: tempDir() }], [dir, '"agent_id"'], [dir, '{"agent_id":["x"]}']]) {
+    const r = gate(d, input);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, "");
+  }
+});
