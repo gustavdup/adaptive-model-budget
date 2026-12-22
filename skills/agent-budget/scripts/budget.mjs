@@ -17,15 +17,16 @@
 // budget.json, history.json. Folder 0700, files 0600, written with a temp file and rename.
 
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, EFFORTS, ENABLED, OFF_LINE, MAX_FILE_BYTES, MODES, NEAR_RESET_MIN, PACE, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
+import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, EFFORTS, ENABLED, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
 import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
 import { installJob, jobStatus, syncJobScripts, uninstallJob } from "./job.mjs";
+import { readJson, writeAtomic } from "./files.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const LOCK_STALE_MS = 60_000;
@@ -50,21 +51,8 @@ const paths = (dir) => ({
 
 // ---------- files ----------
 
-function readJson(path) {
-  try {
-    if (statSync(path).size > MAX_FILE_BYTES) return { error: "file too big" };
-    return { value: JSON.parse(readFileSync(path, "utf8")) };
-  } catch (e) {
-    return e.code === "ENOENT" || e.code === "ENOTDIR" ? { missing: true } : { error: e instanceof SyntaxError ? "not valid JSON" : e.code ?? "unreadable" };
-  }
-}
-
-export function writeAtomic(path, value, { compact = false } = {}) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${compact ? JSON.stringify(value) : JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, path);
-}
+// readJson and writeAtomic live in files.mjs. writeAtomic is re-exported: tests import it from here.
+export { writeAtomic };
 
 export function loadConfig(dir) {
   const r = readJson(paths(dir).config);
