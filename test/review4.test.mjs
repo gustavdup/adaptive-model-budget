@@ -3,7 +3,7 @@
 // config set with old problems, and run.log.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeEnv, tempDir } from "./safe-env.mjs";
+import { assertMode, safeEnv, tempDir } from "./safe-env.mjs";
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
@@ -230,8 +230,8 @@ test("run.log is kept private and cut back to whole lines", () => {
   writeFileSync(log, Array.from({ length: 4000 }, (_, i) => `2026-11-20T00:00:00Z ok line ${i}`).join("\n") + "\n");
   chmodSync(log, 0o644);
   tidyLog(dir);
+  assertMode(log, 0o600);
   const st = statSync(log);
-  assert.equal(st.mode & 0o777, 0o600);
   assert.ok(st.size <= 16 * 1024);
   const text = readFileSync(log, "utf8");
   assert.match(text, /^2026-11-20T00:00:00Z ok line \d+\n/);

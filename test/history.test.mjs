@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeEnv, tempDir } from "./safe-env.mjs";
+import { assertMode, safeEnv, tempDir } from "./safe-env.mjs";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -336,7 +336,7 @@ test("refresh records each good reading in history.json, compact and private", a
   assert.equal(h.current.v.reduce((s, x) => s + x, 0), 3);
   const text = readFileSync(join(dir, "history.json"), "utf8");
   assert.equal(text.split("\n").length, 2, "one line of JSON");
-  assert.equal(statSync(join(dir, "history.json")).mode & 0o777, 0o600);
+  assertMode(join(dir, "history.json"), 0o600);
 });
 
 test("a failed check records nothing", async () => {
