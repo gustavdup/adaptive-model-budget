@@ -339,6 +339,29 @@ test("onHook: no resume when no agent was denied; PAUSE removed when the pause e
   assert.ok(!existsSync(join(a.root, ".session", "agents", "PAUSE")));
 });
 
+test("onHook removes this session's own PAUSE file, listed or not, once the pause is not active", () => {
+  for (const repo of [true, false]) {
+    const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+    const { root, cwd } = project(repo);
+    // A PAUSE file whose grace.json entry was lost (a racing write, or a crash between the two writes).
+    const folder = repo ? join(root, ".session", "agents") : null;
+    const file = repo ? join(folder, "PAUSE") : null;
+    let path = file;
+    if (!repo) {
+      assert.ok(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW }));
+      path = readJ(join(dir, "grace.json")).pauseFiles[0];
+      writeAtomic(join(dir, "grace.json"), { v: 1, window: RESET, agents: {}, pauseFiles: [], roots: [], resumed: [] });
+    } else {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(file, "x");
+    }
+    onHook(ctxOf(dir, { cwd }));
+    assert.ok(existsSync(path), `kept while the pause is active (repo ${repo})`);
+    onHook(ctxOf(dir, { cwd, limits: limitsOf(3, { reset: "2026-12-23T19:03:00Z" }), nowMs: Date.parse(RESET) + MIN }));
+    assert.ok(!existsSync(path), `removed after the reset (repo ${repo})`);
+  }
+});
+
 test("onHook and showLines survive missing and bad files", () => {
   const dir = setup();
   writeFileSync(join(dir, "pause.json"), "{bad");
@@ -425,6 +448,9 @@ test("gate.mjs: no agent_id means exit 0, no output, no file read", winSkip("fol
       const r = gate(dir, input);
       assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], JSON.stringify(input));
     }
+    // Fixture mode: not even a subagent's call reads anything.
+    const f = gate(dir, { agent_id: "a1", tool_name: "Bash" }, { EVAL_MODEL_BUDGET_FIXTURE: "open" });
+    assert.deepEqual([f.status, f.stdout, f.stderr], [0, "", ""]);
   } finally {
     chmodSync(dir, 0o700);
   }

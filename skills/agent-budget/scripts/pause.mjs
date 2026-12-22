@@ -10,7 +10,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { NEAR_RESET_MIN, VERSION, pauseLevel, parseLimits, resolveConfig, sameReset } from "./core.mjs";
-import { projectRoot, progressDir, readJson, renameRetry, shortHash, stampSeen, writeAtomic } from "./files.mjs";
+import { projectRoot, projectSlug, progressDir, readJson, renameRetry, shortHash, stampSeen, writeAtomic } from "./files.mjs";
 
 /**
  * How a paused subagent hears of the pause. Live test T1 passed: the deny reason reaches the agent,
@@ -280,19 +280,26 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
   if (!sameWin && fresh.pauseFiles.length) removePauseFiles(fresh.pauseFiles);
   const key = agentKey(input.agent_id);
   g.agents[key] = d.grace.agents[key];
+  let pauseFile = null;
   if (d.first) {
     const at = typeof input.cwd === "string" && input.cwd ? input.cwd : cwd;
     if (at) {
       try {
-        const folder = progressDir(at, dir);
-        const file = join(folder, "PAUSE");
-        writeText(file, PAUSE_TEXT(state.wake));
-        g.pauseFiles = uniq([...g.pauseFiles, file], isPauseFile);
+        pauseFile = join(progressDir(at, dir), "PAUSE");
+        g.pauseFiles = uniq([...g.pauseFiles, pauseFile], isPauseFile);
         g.roots = uniq([...g.roots, projectRoot(at).root], isRoot);
-      } catch {}
+      } catch {
+        pauseFile = null;
+      }
     }
   }
+  // grace.json first, so the PAUSE file is listed before it exists.
   writeAtomic(files(dir).grace, g);
+  if (pauseFile) {
+    try {
+      writeText(pauseFile, PAUSE_TEXT(state.wake));
+    } catch {}
+  }
 
   // `pause off` may have come in since the first read: then take back what was written, and allow.
   const now = pauseState(readPause(dir), limits, loadCfg(dir), nowMs);
@@ -325,9 +332,24 @@ const rootOf = (cwd) => {
 };
 
 /**
+ * This session's PAUSE path, worked out without creating anything (progressDir would make folders and
+ * edit info/exclude). null when there is no folder.
+ */
+function ownPauseFile(cwd, dir) {
+  try {
+    if (typeof cwd !== "string" || !cwd) return null;
+    const { root, repo } = projectRoot(cwd);
+    return repo ? join(root, ".session", "agents", "PAUSE") : join(dir, "progress", projectSlug(root), "PAUSE");
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Handler: { extra: { pause }, said }. Synchronous.
  * - Removes the PAUSE files listed in grace.json whenever the pause is not active (after the reset,
- *   after `pause off`, near the reset). After the reset it also forgets the agents, but keeps the roots
+ *   after `pause off`, near the reset), and this session's own PAUSE file too, listed or not: a lost
+ *   grace.json write must never leave a PAUSE file behind for good. After the reset it also forgets the agents, but keeps the roots
  *   and `resumed`, so the resume sentence comes once per project.
  * - extra.pause: { flagged, used, wake, answer, deniedAny, resumeDue, active }.
  * - said({ resume }) records the project in `resumed` when the resume sentence was on the line.
@@ -339,6 +361,7 @@ export function onHook(ctx) {
   const graceReset = grace.window !== null && Date.parse(grace.window) <= nowMs;
   const clearFiles = !state.active && grace.pauseFiles.length > 0;
   const clearAgents = graceReset && Object.keys(grace.agents).length > 0;
+  if (!state.active) removePauseFiles([ownPauseFile(ctx.cwd, dir)]);
   if (clearFiles || clearAgents) {
     if (clearFiles) removePauseFiles(grace.pauseFiles);
     grace = { ...grace, pauseFiles: clearFiles ? [] : grace.pauseFiles, agents: clearAgents ? {} : grace.agents };

@@ -8,13 +8,8 @@
 //    (a session started with --agent has an agent_type and no agent_id).
 // 4. A deny is JSON on stdout with exit 0. Never exit 2. Any error, timeout or bad JSON: exit 0, no output.
 //
-// Only node built-ins are imported statically, so the fast path stays cheap and a broken module can
-// never stop this file loading.
-import { spawn } from "node:child_process";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
+// Nothing is imported statically: the fast path loads no module at all, and a broken module can never
+// stop this file loading.
 if (process.env.EVAL_MODEL_BUDGET_FIXTURE !== undefined) process.exit(0);
 
 const STDIN_CAP = 1024 * 1024;
@@ -66,6 +61,7 @@ async function run() {
     return "";
   }
   if (typeof input?.agent_id !== "string" || input.agent_id === "") return "";
+  const [{ spawn }, { homedir }, { dirname, join }, { fileURLToPath }] = await Promise.all([import("node:child_process"), import("node:os"), import("node:path"), import("node:url")]);
   const here = dirname(fileURLToPath(import.meta.url));
   const { gateRun } = await import("./pause.mjs");
   const dir = process.env.MODEL_BUDGET_DIR || join(homedir(), ".config", "model-budget");
