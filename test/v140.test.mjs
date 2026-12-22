@@ -10,7 +10,7 @@ import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOOK_COMMANDS, MODULES, SAFE_FALLBACK, STAMP_EVENTS, applySettings, makeCtx, runHook, selfHashOf, showText, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
-import { fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { buildBudget, fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
 import { safeEnv, tempDir } from "./safe-env.mjs";
 
@@ -242,6 +242,31 @@ test("the hook's module slices reach buildBudget: said callbacks run with the sa
   assert.ok(flags && typeof flags === "object" && "nudge" in flags && "resume" in flags, JSON.stringify(flags));
 });
 
+test("the modules' extra slices reach buildBudget as passed, for hook and agent-hook; unknown keys dropped", async () => {
+  const others = { sessions: 2, agents: 3 };
+  const pause = { flagged: true, used: 96, wake: "14:07", answer: null, deniedAny: false, resumeDue: false };
+  for (const cmd of ["hook", "agent-hook"]) {
+    const log = [];
+    const mods = fakeMods(log);
+    mods.sessions.onHook = () => ({ extra: { others, junk: 1 } });
+    mods.pause.onHook = () => ({ extra: { pause } });
+    mods.costs.onHook = () => {
+      throw new Error("costs failed");
+    };
+    const seen = [];
+    const build = (...a) => (seen.push(a[4]), buildBudget(...a));
+    await runHook(cmd, freshDir(), { input: INPUT, nowMs: NOW, mods, spawnRefresh: noSpawn, build });
+    assert.equal(seen.length, 1, cmd);
+    assert.deepEqual(seen[0], { others, pause }, cmd);
+  }
+  // Switched off: no module runs, so buildBudget gets an empty extra.
+  const dir = freshDir();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ enabled: "off" })));
+  const seen = [];
+  await runHook("hook", dir, { input: INPUT, nowMs: NOW, mods: fakeMods([]), spawnRefresh: noSpawn, build: (...a) => (seen.push(a[4]), buildBudget(...a)) });
+  assert.deepEqual(seen, [{}]);
+});
+
 test("selfHashOf and makeCtx: others is for this session with hook input, for all without", () => {
   assert.equal(selfHashOf({ session_id: "abc" }), shortHash("abc"));
   for (const bad of [null, {}, { session_id: 5 }, { session_id: "" }, "x"]) assert.equal(selfHashOf(bad), null);
@@ -332,6 +357,21 @@ test("applySettings checks each pair took effect, the last pair for a key wins",
   assert.throws(() => applySettings({}, ["thresholds.out=40"]), /thresholds must rise/);
   // New settings: limit_auto_pause_at and records.
   assert.equal(applySettings({}, ["limit_auto_pause_at=90", "records=on", "limit_auto_pause=on"]).limit_auto_pause_at, 90);
+});
+
+test("config set over a nested value that is not an object names no raw error and saves", () => {
+  for (const [bad, pair, check] of [
+    [{ roles: "x" }, "open.plan=sonnet", (c) => c.roles.open.plan === "sonnet"],
+    [{ effort: 5 }, "effort.all.build=high", (c) => c.effort.tight.build === "high"],
+    [{ roles: { open: [1] } }, "open.plan=sonnet", (c) => c.roles.open.plan === "sonnet"],
+    [{ thresholds: "x" }, "thresholds.out=95", (c) => c.thresholds.out === 95],
+  ]) {
+    const dir = tmp();
+    writeFileSync(join(dir, "config.json"), JSON.stringify(bad));
+    const r = cli(dir, "config", "set", pair);
+    assert.equal(r.status, 0, `${JSON.stringify(bad)}: ${r.stderr}`);
+    assert.ok(check(resolveConfig(JSON.parse(readFileSync(join(dir, "config.json"), "utf8")))), JSON.stringify(bad));
+  }
 });
 
 // ---------- show ----------

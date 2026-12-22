@@ -346,7 +346,7 @@ async function waitForLock(path, maxMs) {
 export const SAFE_FALLBACK = `Budget: unknown. Fallback: ${rolesText(rolesFor(null, null, DEFAULT_ROLES), effortFor(null, null, DEFAULT_EFFORT))}`;
 
 /** Print the line straight away; start a background refresh when the reading is over 15 min old. */
-export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), input = null, modules = FEATURES, sessionsMod = sessions } = {}) {
+export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), input = null, modules = FEATURES, sessionsMod = sessions, build = buildBudget } = {}) {
   let line = SAFE_FALLBACK;
   try {
     // After a plugin update, the job would keep running its old copy: refresh it.
@@ -361,7 +361,7 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
     try {
       if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input, sessionsMod }), modules);
     } catch {}
-    const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
+    const b = build(limits, cfg, nowMs, history, mods.extra);
     line = b.line;
     tellSaid(mods.said, b.said);
     // Switched off: the off line, and no check in the background.
@@ -381,7 +381,7 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
  * - or that care has just ended, said once, so the model does not stay on the careful line.
  * "" otherwise, so a normal turn gets no extra text. What was last said is kept in agent-hook.json.
  */
-export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, input = null, modules = FEATURES, sessionsMod = sessions } = {}) {
+export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, input = null, modules = FEATURES, sessionsMod = sessions, build = buildBudget } = {}) {
   try {
     // Switched off: nothing to say and nothing to check.
     if (isOff(dir)) return "";
@@ -393,7 +393,7 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
     try {
       mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input, sessionsMod }), modules);
     } catch {}
-    const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
+    const b = build(limits, cfg, nowMs, history, mods.extra);
     if (needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
     const key = b.alert ? `${b.care} ${rolesText(b.roles, b.effort)}` : "";
     const last = readJson(paths(dir).hookState).value;
@@ -500,6 +500,9 @@ export function showText(dir, nowMs = Date.now(), { mods = MODULES } = {}) {
 
 // ---------- config set ----------
 
+/** A plain object to merge into, or a new one when the value is missing or not an object (a bad file). */
+const plainObj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+
 /** Apply KEY=VALUE pairs to a raw config. Throws with a clear message on a bad key or value. */
 export function applySettings(raw, pairs) {
   // A file that is not a JSON object (an array, a string) has no settings to keep: start empty.
@@ -562,24 +565,24 @@ export function applySettings(raw, pairs) {
       if (!isMode(mode)) throw new Error(`${key}: mode must be ${MODES.join(", ")} or all`);
       if (!ROLES.includes(role)) throw new Error(`${key}: role must be ${ROLES.join(", ")}`);
       if (!EFFORTS.includes(value)) throw new Error(`${key}: effort must be ${EFFORTS.join(", ")}`);
-      next.effort = next.effort ?? {};
+      next.effort = plainObj(next.effort);
       for (const m of allModes(mode)) {
-        next.effort[m] = { ...(next.effort[m] ?? {}), [role]: value };
+        next.effort[m] = { ...plainObj(next.effort[m]), [role]: value };
         expect(["effort", m, role], value, pair);
       }
     } else if (parts[0] === "thresholds" && parts.length === 2) {
       const n = Number(value);
       if (!["steady", "tight", "out"].includes(parts[1])) throw new Error(`${key}: use thresholds.steady, thresholds.tight or thresholds.out`);
       if (!Number.isInteger(n) || n < 1 || n > 99) throw new Error(`${key} must be a whole number from 1 to 99`);
-      next.thresholds = { ...(next.thresholds ?? {}), [parts[1]]: n };
+      next.thresholds = { ...plainObj(next.thresholds), [parts[1]]: n };
       expect(["thresholds", parts[1]], n, pair);
     } else if (parts.length === 2 && isMode(parts[0])) {
       const [mode, role] = parts;
       if (!ROLES.includes(role)) throw new Error(`${key}: role must be ${ROLES.join(", ")}`);
       if (!validModel(role, value)) throw new Error(`${key}: model must be ${role === "final_check" ? "fable, opus, sonnet, haiku or none" : "fable, opus, sonnet or haiku"}`);
-      next.roles = next.roles ?? {};
+      next.roles = plainObj(next.roles);
       for (const m of allModes(mode)) {
-        next.roles[m] = { ...(next.roles[m] ?? {}), [role]: value };
+        next.roles[m] = { ...plainObj(next.roles[m]), [role]: value };
         expect(["roles", m, role], value, pair);
       }
     } else {
@@ -626,7 +629,7 @@ export const STAMP_EVENTS = Object.freeze({ hook: "prompt", "agent-hook": "agent
  * own try, so a failed stamp changes nothing), then build ctx (with `others` for this session) and run
  * the command's own work. `mods` is { sessions, costs, pause, records }, injectable for tests.
  */
-export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods = MODULES, spawnRefresh = defaultSpawn, sourceDir = dirname(SELF) } = {}) {
+export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods = MODULES, spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), build = buildBudget } = {}) {
   if (!HOOK_COMMANDS.includes(cmd)) throw new Error(`unknown hook command "${cmd}"`);
   const modules = [mods.sessions, mods.costs, mods.pause, mods.records];
   const sessionsMod = mods.sessions;
@@ -640,10 +643,10 @@ export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods
       await sessionsMod.stampSession(dir, STAMP_EVENTS[cmd], input, nowMs, { cwd: safeCwd(input) });
     } catch {}
   }
-  if (cmd === "hook") return hook(dir, { nowMs, spawnRefresh, sourceDir, input, modules, sessionsMod });
+  if (cmd === "hook") return hook(dir, { nowMs, spawnRefresh, sourceDir, input, modules, sessionsMod, build });
   if (cmd === "agent-hook") {
     // One JSON line with the Budget line as context for the model, or nothing at all.
-    const text = agentHook(dir, { nowMs, spawnRefresh, input, modules, sessionsMod });
+    const text = agentHook(dir, { nowMs, spawnRefresh, input, modules, sessionsMod, build });
     // Then the cost module notes the agent's kind, from the same input. It never prints.
     try {
       if (!off) await mods.costs.onAgentCall(makeCtx(dir, { nowMs, input, sessionsMod }));
