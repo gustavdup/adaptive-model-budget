@@ -634,7 +634,7 @@ export const QUOTES = Object.freeze({
   pauseOn: ["5h at", "subagents must checkpoint and stop; start none. Resume after"],
   resume: ["5h limit has reset: resume the paused agents from their progress files."],
   nudge: ["Context", "update the session record now."],
-  others: ["other sessions,", "agents running."],
+  others: ["other session", "running."],
 });
 
 /** Counts on the line stop at 99. */

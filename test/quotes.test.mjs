@@ -36,6 +36,11 @@ const WHERE = {
   nudge: () => SENTENCES.nudge(68),
   others: () => SENTENCES.others(2, 3),
 };
+/** Sentences with forms: every fragment must be in every form. */
+const FORMS = {
+  others: [SENTENCES.others(1, 1), SENTENCES.others(1, 3), SENTENCES.others(2, 1), SENTENCES.others(2, 3), SENTENCES.others(150, 0)],
+  fanout: [SENTENCES.fanout(2), SENTENCES.fanout(12)],
+};
 
 test("every quote has a place where it shows", () => {
   assert.deepEqual(Object.keys(WHERE).sort(), Object.keys(QUOTES).sort());
@@ -53,6 +58,10 @@ test("SKILL.md quotes every fragment the line really uses", () => {
       assert.ok(skill.includes(f), `${k}: SKILL.md does not quote "${f}"`);
     }
   }
+});
+
+test("every fragment is in every form of its sentence", () => {
+  for (const [k, forms] of Object.entries(FORMS)) for (const text of forms) for (const f of QUOTES[k]) assert.ok(text.includes(f), `${k}: "${f}" not in ${text}`);
 });
 
 test("the quotes the old review6 test checked are all here", () => {

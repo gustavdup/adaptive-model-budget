@@ -167,10 +167,24 @@ function othersFor(dir, selfHash, nowMs) {
 }
 
 /**
- * The one context every handler gets: { dir, cfg, limits, history, nowMs, env, cwd, platform, input,
- * args, others }. `input` is the parsed hook stdin or null.
+ * The session's folder: the hook input's `cwd` when it has one, else the process's, else null. Never
+ * throws: the folder may be gone (a removed worktree), and that must not break a hook.
  */
-export function makeCtx(dir, { cfg = loadConfig(dir), limits = loadLimits(dir), history = loadHistory(dir), nowMs = Date.now(), env = process.env, cwd = process.cwd(), platform = process.platform, input = null, args = [], others } = {}) {
+function safeCwd(input) {
+  if (typeof input?.cwd === "string" && input.cwd) return input.cwd;
+  try {
+    return process.cwd();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The one context every handler gets: { dir, cfg, limits, history, nowMs, env, cwd, platform, input,
+ * args, others }. `input` is the parsed hook stdin or null. `cwd` is the hook input's `cwd`, else the
+ * process's, else null.
+ */
+export function makeCtx(dir, { cfg = loadConfig(dir), limits = loadLimits(dir), history = loadHistory(dir), nowMs = Date.now(), env = process.env, input = null, cwd = safeCwd(input), platform = process.platform, args = [], others } = {}) {
   return { dir, cfg, limits, history, nowMs, env, cwd, platform, input, args, others: others === undefined ? othersFor(dir, null, nowMs) : others };
 }
 
@@ -338,8 +352,11 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
     const limits = loadLimits(dir);
     const cfg = loadConfig(dir);
     const history = loadHistory(dir);
-    // Switched off: no module runs.
-    const mods = cfg.enabled === "off" ? { extra: {}, said: [] } : moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+    // Switched off: no module runs. The module layer has its own try, so the line never depends on it.
+    let mods = { extra: {}, said: [] };
+    try {
+      if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+    } catch {}
     const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
     line = b.line;
     tellSaid(mods.said, b.said);
@@ -368,7 +385,10 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
     const cfg = loadConfig(dir);
     const history = loadHistory(dir);
     // The modules' slices too: the pause sentence and the nudge can arrive mid-turn this way.
-    const mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+    let mods = { extra: {}, said: [] };
+    try {
+      mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+    } catch {}
     const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
     if (needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
     const key = b.alert ? `${b.care} ${rolesText(b.roles, b.effort)}` : "";

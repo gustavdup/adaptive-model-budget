@@ -213,14 +213,31 @@ test("refresh calls each module's onRefresh under the lock, with prev and ok", a
   assert.equal(existsSync(join(dir, "refresh.lock")), false);
 });
 
-test("buildBudget takes extra and returns said; empty slots change nothing", () => {
+test("buildBudget takes extra and returns said; empty or null slots change nothing", () => {
   const limits = { version: 1, fetched_at: iso(NOW - 60_000), five_hour: { used: 96, resets_at: iso(NOW + 200 * 60_000) }, seven_day: { used: 20, resets_at: iso(NOW + 3 * 86_400_000) }, fable: null, last_error: null };
   const cfg = resolveConfig(null);
   const a = buildBudget(limits, cfg, NOW);
+  for (const extra of [{}, null, { others: null, context: null }, { others: { sessions: 0, agents: 0 } }]) assert.equal(buildBudget(limits, cfg, NOW, null, extra).line, a.line);
+  // A full extra is accepted (what it shows is W1.1's), and said keeps its shape.
   const b = buildBudget(limits, cfg, NOW, null, { others: { sessions: 2, agents: 3 }, pause: { flagged: true, used: 96, wake: "14:07", answer: null }, context: { used: 68, due: true }, slotsFor: () => 4 });
-  assert.equal(b.line, a.line, "W0.1: the slots stay empty until W1.1");
+  assert.equal(typeof b.line, "string");
+  assert.ok(b.line.length <= 600);
+  for (const s of [a.said, b.said, buildBudget(limits, resolveConfig({ enabled: "off" }), NOW).said]) {
+    assert.deepEqual(Object.keys(s).sort(), ["nudge", "resume"]);
+    for (const v of Object.values(s)) assert.equal(typeof v, "boolean");
+  }
   assert.deepEqual(a.said, { nudge: false, resume: false });
-  assert.deepEqual(buildBudget(limits, resolveConfig({ enabled: "off" }), NOW).said, { nudge: false, resume: false });
+});
+
+test("the hooks never depend on the process folder", () => {
+  // A session's folder can vanish (a removed worktree): the line must not change.
+  const dir = freshDir();
+  const want = hook(dir, { nowMs: NOW, spawnRefresh: () => {}, modules: [] });
+  const gone = join(tmp(), "gone");
+  mkdirSync(gone);
+  const r = spawnSync(process.execPath, ["-e", `process.chdir(${JSON.stringify(gone)}); require("node:fs").rmSync(${JSON.stringify(gone)}, { recursive: true }); import(${JSON.stringify(new URL("../skills/agent-budget/scripts/budget.mjs", import.meta.url).href)}).then((m) => { console.log(m.hook(process.env.MODEL_BUDGET_DIR, { nowMs: ${NOW}, spawnRefresh: () => {} })); console.log(m.agentHook(process.env.MODEL_BUDGET_DIR, { nowMs: ${NOW}, spawnRefresh: () => {} }) === "" ? "quiet" : "spoke"); });`], { encoding: "utf8", env: safeEnv(dir, { MODEL_BUDGET_NO_JOB: "1" }) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.split("\n")[0], want);
 });
 
 // ---------- files and the job guard ----------
