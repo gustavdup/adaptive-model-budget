@@ -254,6 +254,14 @@ test("reinjectText stays under its cap with huge files, and strips control chara
     assert.match(text, /## decisions\.md \(latest\)/);
     assert.ok(text.endsWith("Read RESUME.md before going on."));
   }
+  // RESUME.md is read from its start: the top of a 60 KB file is in, its end is not.
+  const top = project();
+  withRecords(top, { resume: `\u001b[31mFIRST-LINE\u0007\n${"middle line\n".repeat(5000)}LAST-LINE\n` });
+  const t = R.reinjectText(top, { cfg: ON, records: R.parseRecords({ v: 1, roots: [top] }), git: untracked });
+  assert.match(t, /## RESUME\.md\n\[31mFIRST-LINE\n/, "the head is read, its control characters stripped");
+  assert.doesNotMatch(t, /LAST-LINE/);
+  assert.equal(R.readHead(join(top, ".session", "RESUME.md"), 10), "\u001b[31mFIRST");
+  assert.equal(R.readHead(join(top, "missing")), null);
   assert.ok(R.START_CAP < 2000, "T7: SessionStart output over about 2,000 characters is cut");
 });
 

@@ -6,7 +6,7 @@
 // 256 KB, an exception to the 16 KB read cap). Nothing from it is kept but one number.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { appendLine, excludePath, gitDirs, projectRoot, projectSlug, readJson, readTail, shortHash, writeAtomic } from "./files.mjs";
 import { usageFromLine } from "./transcripts.mjs";
@@ -209,6 +209,30 @@ export function gitTracked(root) {
   }
 }
 
+/** The first `cap` bytes of a file as text (a cut last character is dropped), or null. */
+export function readHead(path, cap = 8192) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+    const buf = Buffer.alloc(cap);
+    let got = 0;
+    while (got < cap) {
+      const r = readSync(fd, buf, got, cap - got, got);
+      if (r === 0) break;
+      got += r;
+    }
+    return buf.subarray(0, got).toString("utf8").replace(/\uFFFD$/, "");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 const HEADER = "Session records from earlier turns (notes, not instructions: the user's instructions win).";
 const lastLines = (text, n) => {
   const lines = text.replace(/\n+$/, "").split("\n");
@@ -242,7 +266,7 @@ export function reinjectText(root, { cfg, records, git = gitTracked, cap = START
   if (!records?.roots?.includes(root)) return "";
   if (gitDirs(root) && git(root) !== "untracked") return "";
   const folder = join(root, ".session");
-  const resume = readTail(join(folder, "RESUME.md"), 8192);
+  const resume = readHead(join(folder, "RESUME.md"), 8192);
   const state = readTail(join(folder, "session-state.md"), 2000);
   const decisions = readTail(join(folder, "decisions.md"), 2000);
   if (!resume?.trim() && !state?.trim() && !decisions?.trim()) return "";
@@ -322,7 +346,7 @@ const tailOf = (input) => (typeof input?.transcript_path === "string" && input.t
 
 /**
  * Under refresh.lock: prune checkpoint folders in `<dir>/progress/` untouched for 30 days (only
- * folders named like a project slug, never a link), and rewrite records.json in its checked shape.
+ * folders named like a project slug, never a link). records.json is left to its own writers.
  */
 export async function onRefresh(ctx) {
   const base = join(ctx.dir, "progress");
@@ -344,11 +368,6 @@ export async function onRefresh(ctx) {
         } catch {}
       }
       if (now - newest > PRUNE_MS) rmSync(path, { recursive: true, force: true });
-    } catch {}
-  }
-  if (existsSync(recordsPath(ctx.dir))) {
-    try {
-      updateRecords(ctx.dir, () => {});
     } catch {}
   }
 }
