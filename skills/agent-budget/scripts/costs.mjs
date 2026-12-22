@@ -113,7 +113,9 @@ export async function agentCost(path, parse, { usdOf = priceUsd } = {}) {
     } catch {
       return resolve(false);
     }
+    stream.on("error", () => resolve(false));
     const rl = createInterface({ input: stream, crlfDelay: Infinity });
+    rl.on("error", () => resolve(false));
     rl.on("line", (line) => {
       if (first === null) {
         const m = TS_RE.exec(line);
@@ -145,7 +147,6 @@ export async function agentCost(path, parse, { usdOf = priceUsd } = {}) {
       if (key) memory.set(key, entries);
     });
     rl.on("close", () => resolve(true));
-    stream.on("error", () => resolve(false));
   });
   if (!ok) return null;
   let usd = 0;
