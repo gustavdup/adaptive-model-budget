@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertMode, safeEnv, tempDir } from "./safe-env.mjs";
+import { assertMode, safeEnv, tempDir, winSkip } from "./safe-env.mjs";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,9 +101,9 @@ test("a failed check keeps the last windows and records the error", async () => 
 
 test("askClaude talks get_usage to a fake claude and drops everything else", async () => {
   const dir = tmp();
-  const fake = join(dir, "claude");
-  writeFileSync(fake, `#!/usr/bin/env node
-process.stdin.once("data", (d) => {
+  // A JS fake run through this node ({ cmd, prefix }), so it works on Windows too.
+  const fake = join(dir, "claude.js");
+  writeFileSync(fake, `process.stdin.once("data", (d) => {
   const req = JSON.parse(String(d));
   if (req.request.subtype !== "get_usage") process.exit(3);
   console.log("not json");
@@ -112,17 +112,15 @@ process.stdin.once("data", (d) => {
   setInterval(() => {}, 1000);
 });
 `);
-  chmodSync(fake, 0o755);
-  const rl = await askClaude(fake, { timeoutMs: 5000 });
+  const rl = await askClaude({ cmd: process.execPath, prefix: [fake] }, { timeoutMs: 5000 });
   assert.equal(rl.five_hour.utilization, 42);
 });
 
 test("askClaude times out and reports a missing binary", async () => {
   const dir = tmp();
-  const slow = join(dir, "claude");
-  writeFileSync(slow, "#!/bin/sh\nsleep 10\n");
-  chmodSync(slow, 0o755);
-  await assert.rejects(askClaude(slow, { timeoutMs: 300 }), /did not answer within/);
+  const slow = join(dir, "claude.js");
+  writeFileSync(slow, "setTimeout(() => {}, 10_000);\n");
+  await assert.rejects(askClaude({ cmd: process.execPath, prefix: [slow] }, { timeoutMs: 300 }), /did not answer within/);
   await assert.rejects(askClaude(join(dir, "missing"), { timeoutMs: 300 }), /could not find the claude command at/);
 });
 
@@ -291,7 +289,7 @@ test("a stale lock taken over by another run is not removed by the first", async
   assert.equal(readFileSync(join(dir, "refresh.lock"), "utf8"), "someone else\n");
 });
 
-test("stableNode prefers a PATH link to the same node", () => {
+test("stableNode prefers a PATH link to the same node", winSkip("symlinks need extra rights on Windows"), () => {
   const dir = tmp();
   const real = join(dir, "Cellar", "node", "1.0", "bin");
   mkdirSync(real, { recursive: true });
