@@ -27,12 +27,12 @@ import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
+import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, VERSION, pauseLevel, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
 import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
 import { installJob, jobStatus, syncJobScripts, uninstallJob } from "./job.mjs";
-import { progressDir, readJson, readStdin, writeAtomic } from "./files.mjs";
+import { progressDir, readJson, readStdin, shortHash, stampSeen, writeAtomic } from "./files.mjs";
 import * as sessions from "./sessions.mjs";
 import * as costs from "./costs.mjs";
 import * as pause from "./pause.mjs";
@@ -155,16 +155,19 @@ const EXTRA_KEYS = ["slotsFor", "others", "pause", "context"];
 
 /**
  * Other local sessions for this session (selfHash), or for all (null). null when it fails: every module
- * treats null as "no other sessions". W1.2 stamps first and passes this session's hash.
+ * treats null as "no other sessions". The hook commands stamp first, then build this with their own hash.
  */
-function othersFor(dir, selfHash, nowMs) {
+function othersFor(dir, selfHash, nowMs, mod = sessions) {
   try {
-    const all = sessions.parseSessions(readJson(join(dir, "sessions.json")).value);
-    return sessions.othersView(all, selfHash, nowMs) ?? null;
+    const all = mod.parseSessions(readJson(join(dir, "sessions.json")).value);
+    return mod.othersView(all, selfHash, nowMs) ?? null;
   } catch {
     return null;
   }
 }
+
+/** This session's key in sessions.json: the short hash of the hook input's session_id, or null. */
+export const selfHashOf = (input) => (typeof input?.session_id === "string" && input.session_id ? shortHash(input.session_id) : null);
 
 /**
  * The session's folder: the hook input's `cwd` when it has one, else the process's, else null. Never
@@ -184,8 +187,9 @@ function safeCwd(input) {
  * args, others }. `input` is the parsed hook stdin or null. `cwd` is the hook input's `cwd`, else the
  * process's, else null.
  */
-export function makeCtx(dir, { cfg = loadConfig(dir), limits = loadLimits(dir), history = loadHistory(dir), nowMs = Date.now(), env = process.env, input = null, cwd = safeCwd(input), platform = process.platform, args = [], others } = {}) {
-  return { dir, cfg, limits, history, nowMs, env, cwd, platform, input, args, others: others === undefined ? othersFor(dir, null, nowMs) : others };
+export function makeCtx(dir, { cfg = loadConfig(dir), limits = loadLimits(dir), history = loadHistory(dir), nowMs = Date.now(), env = process.env, input = null, cwd = safeCwd(input), platform = process.platform, args = [], others, sessionsMod = sessions } = {}) {
+  // With hook input, the other sessions are counted without this one. Without (refresh, commands), all.
+  return { dir, cfg, limits, history, nowMs, env, cwd, platform, input, args, others: others === undefined ? othersFor(dir, selfHashOf(input), nowMs, sessionsMod) : others };
 }
 
 /** Each module's onHook: buildBudget's `extra`, and the `said` callbacks to call once the line is known. */
@@ -342,7 +346,7 @@ async function waitForLock(path, maxMs) {
 export const SAFE_FALLBACK = `Budget: unknown. Fallback: ${rolesText(rolesFor(null, null, DEFAULT_ROLES), effortFor(null, null, DEFAULT_EFFORT))}`;
 
 /** Print the line straight away; start a background refresh when the reading is over 15 min old. */
-export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), input = null, modules = FEATURES } = {}) {
+export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), input = null, modules = FEATURES, sessionsMod = sessions } = {}) {
   let line = SAFE_FALLBACK;
   try {
     // After a plugin update, the job would keep running its old copy: refresh it.
@@ -355,7 +359,7 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
     // Switched off: no module runs. The module layer has its own try, so the line never depends on it.
     let mods = { extra: {}, said: [] };
     try {
-      if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+      if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input, sessionsMod }), modules);
     } catch {}
     const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
     line = b.line;
@@ -377,7 +381,7 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
  * - or that care has just ended, said once, so the model does not stay on the careful line.
  * "" otherwise, so a normal turn gets no extra text. What was last said is kept in agent-hook.json.
  */
-export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, input = null, modules = FEATURES } = {}) {
+export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, input = null, modules = FEATURES, sessionsMod = sessions } = {}) {
   try {
     // Switched off: nothing to say and nothing to check.
     if (isOff(dir)) return "";
@@ -387,7 +391,7 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
     // The modules' slices too: the pause sentence and the nudge can arrive mid-turn this way.
     let mods = { extra: {}, said: [] };
     try {
-      mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+      mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input, sessionsMod }), modules);
     } catch {}
     const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
     if (needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
@@ -409,7 +413,7 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
 }
 
 function defaultSpawn() {
-  const child = spawn(process.execPath, [SELF, "refresh", "--quiet"], { detached: true, stdio: "ignore", env: process.env });
+  const child = spawn(process.execPath, [SELF, "refresh", "--quiet"], { detached: true, stdio: "ignore", env: process.env, windowsHide: true });
   child.unref();
 }
 
@@ -578,11 +582,56 @@ const fixedNote = (problems) => {
 export const HOOK_COMMANDS = ["hook", "agent-hook", "agent-start", "agent-stop", "session-start", "pre-compact"];
 /** The other hook commands and their handlers. Each returns { out, code }; `out` is printed. */
 const NEW_HOOKS = {
-  "agent-start": (ctx) => pause.agentStart(ctx),
-  "agent-stop": (ctx) => costs.agentStop(ctx),
-  "session-start": (ctx) => records.sessionStart(ctx),
-  "pre-compact": (ctx) => records.preCompact(ctx),
+  "agent-start": (m, ctx) => m.pause.agentStart(ctx),
+  "agent-stop": (m, ctx) => m.costs.agentStop(ctx),
+  "session-start": (m, ctx) => m.records.sessionStart(ctx),
+  "pre-compact": (m, ctx) => m.records.preCompact(ctx),
 };
+/**
+ * The heartbeat event each hook command stamps in sessions.json (item 13). The gate and pre-compact
+ * never stamp: the gate's fast path reads no file, and pre-compact adds nothing.
+ */
+export const STAMP_EVENTS = Object.freeze({ hook: "prompt", "agent-hook": "agent-call", "agent-start": "start", "agent-stop": "stop", "session-start": "session" });
+
+/**
+ * One hook command, after main has refused extra arguments and read stdin. Returns the text to print,
+ * or "". Order: switched off means no stamp and no module; else stamp this session first (inside its
+ * own try, so a failed stamp changes nothing), then build ctx (with `others` for this session) and run
+ * the command's own work. `mods` is { sessions, costs, pause, records }, injectable for tests.
+ */
+export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods = MODULES, spawnRefresh = defaultSpawn, sourceDir = dirname(SELF) } = {}) {
+  if (!HOOK_COMMANDS.includes(cmd)) throw new Error(`unknown hook command "${cmd}"`);
+  const modules = [mods.sessions, mods.costs, mods.pause, mods.records];
+  const sessionsMod = mods.sessions;
+  let off = false;
+  try {
+    off = isOff(dir);
+  } catch {}
+  if (!off && STAMP_EVENTS[cmd]) {
+    try {
+      // agent-stop stamps here, before costs.agentStop, whatever `transcripts` is.
+      await sessionsMod.stampSession(dir, STAMP_EVENTS[cmd], input, nowMs, { cwd: safeCwd(input) });
+    } catch {}
+  }
+  if (cmd === "hook") return hook(dir, { nowMs, spawnRefresh, sourceDir, input, modules, sessionsMod });
+  if (cmd === "agent-hook") {
+    // One JSON line with the Budget line as context for the model, or nothing at all.
+    const text = agentHook(dir, { nowMs, spawnRefresh, input, modules, sessionsMod });
+    // Then the cost module notes the agent's kind, from the same input. It never prints.
+    try {
+      if (!off) await mods.costs.onAgentCall(makeCtx(dir, { nowMs, input, sessionsMod }));
+    } catch {}
+    return text ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } }) : "";
+  }
+  // Switched off: nothing runs and nothing is printed.
+  if (off) return "";
+  try {
+    const r = await NEW_HOOKS[cmd](mods, makeCtx(dir, { nowMs, input, sessionsMod }));
+    return r && typeof r.out === "string" ? r.out : "";
+  } catch {
+    return "";
+  }
+}
 
 /** Run the CLI. Returns the exit code. hook-entry.mjs calls this for every hook command. */
 export async function main(argv) {
@@ -597,34 +646,24 @@ export async function main(argv) {
 
   switch (cmd) {
     case "hook":
-      only();
-      console.log(hook(dir));
-      return 0;
-
-    case "agent-hook": {
-      only();
-      // One JSON line with the Budget line as context for the model, or nothing at all.
-      const text = agentHook(dir);
-      if (text) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } }));
-      // Then the cost module notes the agent's kind. It never prints: this hook's output is the line only.
-      try {
-        if (!isOff(dir)) costs.onAgentCall(makeCtx(dir));
-      } catch {}
-      return 0;
-    }
-
+    case "agent-hook":
     case "agent-start":
     case "agent-stop":
     case "session-start":
     case "pre-compact": {
+      // Refuse first, before any read or write. A refused `hook` still prints the safe fallback (below).
       only();
-      // Fail open: whatever happens, exit 0. Switched off: nothing runs and nothing is printed.
+      const input = await hookInput();
+      // Note that this hook ran, for doctor: at most once per 10 minutes per command. Never throws.
+      stampSeen(dir, cmd, { v: VERSION, from: dirname(SELF) });
+      let out = "";
       try {
-        if (isOff(dir)) return 0;
-        const input = await hookInput();
-        const r = await NEW_HOOKS[cmd](makeCtx(dir, { input }));
-        if (r && typeof r.out === "string" && r.out) console.log(r.out);
-      } catch {}
+        out = await runHook(cmd, dir, { input });
+      } catch {
+        out = cmd === "hook" ? SAFE_FALLBACK : "";
+      }
+      // `hook` always prints one line; the others print only when they have something to say.
+      if (out || cmd === "hook") console.log(out || SAFE_FALLBACK);
       return 0;
     }
 
