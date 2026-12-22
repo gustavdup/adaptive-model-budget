@@ -75,7 +75,11 @@ test("the new hook commands exit 0 and print nothing, also with bad input or ext
     for (const [args, input] of [[[cmd], '{"session_id":"s1","agent_id":"a1","cwd":"/tmp"}'], [[cmd], "not json"], [[cmd], ""], [[cmd, "x"], "{}"]]) {
       for (const script of [BUDGET, ENTRY]) {
         const r = run(script, dir, args, { input });
-        assert.deepEqual([r.status, r.stdout], [0, ""], `${script} ${args.join(" ")}`);
+        assert.equal(r.status, 0, `${script} ${args.join(" ")}`);
+        // agent-start speaks only while a pause is on, agent-stop never. The other two print nothing
+        // today; once built they may print their own text, but never an error.
+        if (cmd === "agent-start" || cmd === "agent-stop" || args.length > 1) assert.equal(r.stdout, "", `${script} ${args.join(" ")}`);
+        assert.doesNotMatch(r.stdout + r.stderr, /not built|Error|model-budget:/, `${script} ${args.join(" ")}`);
       }
     }
   }
