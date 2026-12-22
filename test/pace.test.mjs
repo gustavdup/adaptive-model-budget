@@ -184,7 +184,7 @@ test("pace setting is checked", () => {
 
 test("the full config writes effort and pace out", () => {
   const f = fullConfig(resolveConfig(null));
-  assert.deepEqual(Object.keys(f), ["_help", "enabled", "thresholds", "delegate", "pace", "transcripts", "when_out", "roles", "effort"]);
+  assert.deepEqual(Object.keys(f), ["_help", "enabled", "thresholds", "delegate", "pace", "transcripts", "when_out", "fanout", "limit_auto_pause", "limit_auto_pause_at", "records", "roles", "effort"]);
   assert.deepEqual(Object.keys(f.effort.out), ["plan", "build", "review", "final_check", "mechanical"]);
   assert.deepEqual(resolveConfig(f).problems, []);
 });
