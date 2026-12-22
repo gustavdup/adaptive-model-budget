@@ -229,7 +229,7 @@ test("buildBudget takes extra and returns said; empty or null slots change nothi
   assert.deepEqual(a.said, { nudge: false, resume: false });
 });
 
-test("the hooks never depend on the process folder", () => {
+test("the hooks never depend on the process folder", { skip: process.platform === "win32" && "Windows cannot remove a process's current folder" }, () => {
   // A session's folder can vanish (a removed worktree): the line must not change.
   const dir = freshDir();
   const want = hook(dir, { nowMs: NOW, spawnRefresh: () => {}, modules: [] });
