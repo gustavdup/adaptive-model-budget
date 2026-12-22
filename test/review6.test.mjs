@@ -463,7 +463,12 @@ test("1.4.0: every line with the new sentences stays within the cap and keeps wh
                 if (five.used < 100) assert.match(t, /(Medium and large tasks: review in a subagent|Every task: plan)/, t);
                 if ([b.five_hour, b.seven_day, b.fable].some((w) => w && w.pace !== null && w.mode !== w.used_mode && !w.spare)) {
                   seen.paceNote++;
-                  if (!/on pace for/.test(t)) seen.stripped++;
+                  if (!/on pace for/.test(t)) {
+                    seen.stripped++;
+                    // The pace strip is the last step: everything droppable went first.
+                    assert.doesNotMatch(t, /other session|Parallel agents|Hard tasks|Session model|Heavy day|checks failed|Context 68%/, t);
+                    assert.match(t, /(large: plan first|Every task: plan first, then)/, t);
+                  }
                 }
                 if (b.day?.kind === "heavy") seen.heavy++;
                 // The pause sentence: 96 % far from the reset, flagged, not off and no stored no.
