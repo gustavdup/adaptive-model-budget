@@ -421,7 +421,18 @@ function defaultSpawn() {
 
 const pad = (s, n) => String(s).padEnd(n);
 
-export function showText(dir, nowMs = Date.now()) {
+/** A module's show lines: an array of strings, or nothing. A failure, a stub or a promise gives nothing. */
+function moduleLines(fn, ctx) {
+  try {
+    const lines = fn?.(ctx);
+    if (!Array.isArray(lines)) return [];
+    return lines.filter((l) => typeof l === "string").map((l) => clean(l));
+  } catch {
+    return [];
+  }
+}
+
+export function showText(dir, nowMs = Date.now(), { mods = MODULES } = {}) {
   const cfg = loadConfig(dir);
   const limits = loadLimits(dir);
   const history = loadHistory(dir);
@@ -456,6 +467,10 @@ export function showText(dir, nowMs = Date.now()) {
     if (w && w.spare && w.mode !== w.used_mode) out.push(`  ${label}: ${w.used} % used, enough left until its reset (${w.used_mode} by % used, open because more is left than you are likely to use).`);
     else if (w && w.pace !== null && w.pace !== undefined) out.push(`  ${label}: ${w.used} % used, on pace for ${w.pace} % at the reset${w.mode !== w.used_mode ? ` (${w.used_mode} by % used, ${w.mode} by pace)` : ""}.`);
   }
+  out.push(`Parallel agents: at most ${cfg.fanout} at once (fanout), shared by every Claude Code session on this machine.`);
+  const level = pauseLevel(cfg);
+  out.push(`Pause near the 5h limit: ${cfg.limit_auto_pause} at ${level} %${level !== cfg.limit_auto_pause_at ? ` (limit_auto_pause_at ${cfg.limit_auto_pause_at}, raised to thresholds.out)` : ""} (ask: ask you once whether to pause the subagents; on: pause them without asking; off: never pause, only advise).`);
+  out.push(`Session records: ${cfg.records} (on: nudge to update the session record as the context fills, and help after a compaction).`);
   out.push("", "Roles. Plan, build, review and final check follow the Fable mode, or the weekly mode once that is tight or worse and further along. Mechanical follows the weekly mode.");
   if (b.roles) out.push(`Now: ${rolesText(b.roles, b.effort)}`);
   out.push(`  ${pad("mode", 10)}${ROLES.map((r) => pad(r, 12)).join("")}`);
@@ -463,6 +478,18 @@ export function showText(dir, nowMs = Date.now()) {
   out.push("", "Subagent effort. A role on Fable uses the mode that picked its model. A role on any other model uses the weekly mode.");
   out.push(`  ${pad("mode", 10)}${ROLES.map((r) => pad(r, 12)).join("")}`);
   for (const m of MODES) out.push(`  ${pad(m, 10)}${ROLES.map((r) => pad(cfg.effort[m][r], 12)).join("")}`);
+  // The modules' own lines (measured cost, the pause state). A stub or a failure adds nothing.
+  const ctx = (() => {
+    try {
+      return makeCtx(dir, { cfg, limits, history, nowMs, sessionsMod: mods.sessions });
+    } catch {
+      return null;
+    }
+  })();
+  if (ctx) {
+    const extra = [...moduleLines(mods.pause?.showLines, ctx), ...moduleLines(mods.costs?.showLines, ctx)];
+    if (extra.length) out.push("", ...extra);
+  }
   const job = jobStatus();
   out.push("", `Background job: ${job}.`);
   if (job.startsWith("on") && !off && b.status !== "fresh") out.push(`  Warning: the job is on but the reading is not fresh. Check ${join(dir, "run.log")}, then re-run setup.`);
