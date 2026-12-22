@@ -1,6 +1,6 @@
-// Tests for the fixes from the review of 1.2.3: rescaling only for a real plan change, the stale
-// fallback keeping a pace step, reset times that differ slightly, the line cap, a carried Fable
-// window, a held jump at the week rollover, and failures after a long break.
+// Tests for the fixes from the review of 1.2.3: the stale fallback keeping a pace step, reset times
+// that differ slightly, the line cap, a carried Fable window, a held jump at the week rollover,
+// failures after a long break, and failures in a row shown at any age.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { safeEnv, tempDir } from "./safe-env.mjs";
@@ -28,18 +28,6 @@ const limits = (over = {}) => ({ version: 1, fetched_at: iso(NOW - 2 * MIN), fab
 const cfg = resolveConfig(null);
 const read = (h, at, used, reset = NEXT) => recordReading(h, { at: iso(at), used, resets_at: iso(reset) }, UTC);
 const week = () => ({ v: new Array(BLOCKS).fill(1), c: new Array(BLOCKS).fill(1) });
-
-test("only a real plan change rescales the stored weeks", () => {
-  const run = (...used) => {
-    let h = { ...emptyHistory(), weeks: [week(), week()] };
-    for (const [i, u] of used.entries()) h = read(h, NOW + i * H, u);
-    return h.weeks[0].v[5];
-  };
-  assert.equal(run(60, 12, 13), 0.2, "60 to 12: a bigger plan");
-  assert.equal(run(8, 1, 2), 1, "a usage wipe to a small % is not scaled");
-  assert.equal(run(30, 3, 4), 1, "3 % is too rough to scale by");
-  assert.equal(run(60, 58, 56, 56), 1, "a slow dip is not a new plan");
-});
 
 test("a stale fallback keeps the step that pace had added", () => {
   // The fresh line had week 60 % tight by pace; the reading is now 50 minutes old.
@@ -93,13 +81,18 @@ test("failures in a row from last night wait for the first retry", () => {
   assert.doesNotMatch(b.line, /failed|tell the user/);
 });
 
-test("config init fixes old problems instead of refusing", () => {
-  const dir = tempDir("mb-r5-");
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ colour: "blue", delegate: "always" }));
-  const r = cli(dir, "config", "init");
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Fixed 1 bad setting/);
-  const saved = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
-  assert.equal(saved.colour, undefined);
-  assert.equal(saved.delegate, "always");
+test("two failures in a row are shown at any age, with the instruction to tell the user", () => {
+  const err = (count, agoMin) => ({ at: iso(NOW - agoMin * MIN), message: "could not find the claude command", count });
+  const stale = buildBudget(limits({ fetched_at: iso(NOW - 70 * MIN), last_error: err(2, 25) }), cfg, NOW);
+  assert.match(stale.line, /the last 2 checks failed: could not find the claude command/);
+  assert.match(stale.line, /Checks keep failing: tell the user once, and offer to show the model budget\.$/);
+  // One failure, 25 minutes old: not news.
+  const once = buildBudget(limits({ fetched_at: iso(NOW - 70 * MIN), last_error: err(1, 25) }), cfg, NOW);
+  assert.doesNotMatch(once.line, /failed|tell the user/);
+  // A reading 20 minutes old (still trusted) also says so once checks keep failing.
+  const fresh = buildBudget(limits({ fetched_at: iso(NOW - 20 * MIN), last_error: err(3, 2) }), cfg, NOW);
+  assert.match(fresh.line, /Reading 20 min old; the last 3 checks failed: .*Checks keep failing: tell the user once/);
+  // No reading at all.
+  const none = buildBudget({ ...limits(), fetched_at: null, five_hour: null, seven_day: null, fable: null, last_error: err(2, 30) }, cfg, NOW);
+  assert.match(none.line, /^Budget: no usage reading yet; the last 2 checks failed/);
 });

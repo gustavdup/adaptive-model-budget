@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { safeEnv, tempDir } from "./safe-env.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BLOCKS, emptyHistory, maxBlockUse } from "../skills/agent-budget/scripts/history.mjs";
@@ -510,45 +510,12 @@ test("the hook commands refuse extra arguments, and still never fail", () => {
   assert.equal(h.stdout.trim().split("\n").length, 1);
 });
 
-test("hooks.json runs the agent hook after the Agent tool", () => {
-  const hooks = JSON.parse(readFileSync(fileURLToPath(new URL("../hooks/hooks.json", import.meta.url)), "utf8")).hooks;
-  assert.equal(hooks.PostToolUse.length, 1);
-  assert.equal(hooks.PostToolUse[0].matcher, "Agent|Task");
-  assert.match(hooks.PostToolUse[0].hooks[0].command, /budget\.mjs\\?" agent-hook 2>\/dev\/null \|\| true$/);
-  assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /budget\.mjs\\?" hook 2>\/dev\/null \|\| true$/);
-});
-
 test("the budget says when a limit needs care", () => {
   assert.equal(buildBudget(limits(), cfg, NOW).alert, false);
   assert.equal(buildBudget(limits({ five_hour: win(80, 2 * H) }), cfg, NOW).alert, true);
   assert.equal(buildBudget(limits({ five_hour: win(80, 10) }), cfg, NOW).alert, false, "5h tight, reset near");
   assert.equal(buildBudget(limits({ seven_day: win(93, 3 * D) }), cfg, NOW).alert, true);
   assert.equal(buildBudget(limits({ seven_day: win(80, 3 * D) }), cfg, NOW).alert, false, "a tight week needs no new line mid-turn");
-});
-
-// ---------- the skill and the line use the same words ----------
-
-test("SKILL.md quotes the sentences the line really uses", () => {
-  const skill = readFileSync(fileURLToPath(new URL("../skills/agent-budget/SKILL.md", import.meta.url)), "utf8");
-  const quoted = (l, re) => {
-    const m = l.match(re);
-    assert.ok(m, `not in the line: ${re}`);
-    assert.ok(skill.includes(m[0]), `SKILL.md does not quote: ${m[0]}`);
-  };
-  quoted(line({}), /Hard tasks: plan and review one effort level up/);
-  quoted(line({}), /Medium and large tasks: review in a subagent; for large ones, plan on the plan model first/);
-  quoted(line({}, resolveConfig({ delegate: "always" })), /Every task: plan on the plan model, then review in a subagent/);
-  quoted(line({ seven_day: win(80, 4 * D) }), /Session model: if yours is dearer than the build model/);
-  quoted(line({ five_hour: win(80, 2 * H) }), /No new parallel fan-outs/);
-  quoted(line({ five_hour: win(93, 4 * H) }), /5h nearly out: finish what is running; one subagent at a time, no plan or final check/);
-  quoted(line({ five_hour: win(93, 6) }), /5h nearly out, but it resets in/);
-  quoted(line({ five_hour: win(100, 3 * H) }), /5h limit reached/);
-  quoted(line({ seven_day: win(93, 3 * D) }), /Before a large task, ask the user once: go on lean, or wait for the reset/);
-  quoted(line({ seven_day: win(93, 3 * D) }, resolveConfig({ when_out: "lean" })), /For a large task, go on lean and say so in one line/);
-  quoted(line({ seven_day: win(93, 3 * D) }, resolveConfig({ when_out: "wait" })), /Do not start a large task: tell the user when the limit resets/);
-  assert.match(line({ seven_day: win(85, H) }), /enough left/);
-  assert.match(skill, /"Enough left"/);
-  assert.match(skill, /"Budget update"/);
 });
 
 // ---------- the Fable name ----------

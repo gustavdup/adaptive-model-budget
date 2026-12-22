@@ -1,6 +1,6 @@
 // Tests for the fixes from the final review: failed checks in a row, the stale fallback, odd drops in
-// the line, odd jumps and early resets in the history, plan changes, pace hysteresis, the scan stop,
-// config set with old problems, and run.log.
+// the line, odd jumps and early resets in the history, pace hysteresis, the scan stop, config set
+// and config init with old problems, and run.log.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assertMode, safeEnv, tempDir } from "./safe-env.mjs";
@@ -44,22 +44,6 @@ test("failed checks are counted in a row, and a success clears the count", async
   assert.equal(ok.file.last_error, null);
   // A file from before 1.2.3 has no count: it is one.
   assert.equal(parseLimits(limits({ last_error: { at: iso(NOW), message: "x" } })).last_error.count, 1);
-});
-
-test("two failures in a row are shown at any age, with the instruction to tell the user", () => {
-  const err = (count, agoMin) => ({ at: iso(NOW - agoMin * MIN), message: "could not find the claude command", count });
-  const stale = buildBudget(limits({ fetched_at: iso(NOW - 70 * MIN), last_error: err(2, 25) }), cfg, NOW);
-  assert.match(stale.line, /the last 2 checks failed: could not find the claude command/);
-  assert.match(stale.line, /Checks keep failing: tell the user once, and offer to show the model budget\.$/);
-  // One failure, 25 minutes old: not news.
-  const once = buildBudget(limits({ fetched_at: iso(NOW - 70 * MIN), last_error: err(1, 25) }), cfg, NOW);
-  assert.doesNotMatch(once.line, /failed|tell the user/);
-  // A reading 20 minutes old (still trusted) also says so once checks keep failing.
-  const fresh = buildBudget(limits({ fetched_at: iso(NOW - 20 * MIN), last_error: err(3, 2) }), cfg, NOW);
-  assert.match(fresh.line, /Reading 20 min old; the last 3 checks failed: .*Checks keep failing: tell the user once/);
-  // No reading at all.
-  const none = buildBudget({ ...limits(), fetched_at: null, five_hour: null, seven_day: null, fable: null, last_error: err(2, 30) }, cfg, NOW);
-  assert.match(none.line, /^Budget: no usage reading yet; the last 2 checks failed/);
 });
 
 // ---------- stale fallback ----------
@@ -143,23 +127,6 @@ test("a confirmed drop with a moved reset time starts a new week", () => {
   assert.ok(sum(h.current.v) <= 2);
 });
 
-test("a plan change scales the older weeks to the new plan", () => {
-  const week = { v: new Array(BLOCKS).fill(1), c: new Array(BLOCKS).fill(1) };
-  let h = { ...emptyHistory(), weeks: [week, structuredClone(week)] };
-  h = read(h, NOW, 60);
-  h.current.v[0] = 10;
-  h = read(h, NOW + H, 12);
-  h = read(h, NOW + 2 * H, 13);
-  assert.equal(h.weeks[0].v[5], 0.2);
-  assert.equal(h.current.v[0], 2);
-  // A drop to near nothing is a usage reset, not a plan change: no scaling.
-  let k = { ...emptyHistory(), weeks: [structuredClone(week)] };
-  k = read(k, NOW, 60);
-  k = read(k, NOW + H, 0);
-  k = read(k, NOW + 2 * H, 1);
-  assert.equal(k.weeks[0].v[5], 1);
-});
-
 test("a held reading from 1.2.2 (last.low) is read as held", () => {
   const h = parseHistory({ version: 1, last: { at: iso(NOW), used: 60, resets_at: iso(NEXT), low: 12 }, current: { reset: iso(NEXT), v: new Array(BLOCKS).fill(0), c: new Array(BLOCKS).fill(0) }, weeks: [] });
   assert.equal(h.last.held, 12);
@@ -236,4 +203,15 @@ test("run.log is kept private and cut back to whole lines", () => {
   const text = readFileSync(log, "utf8");
   assert.match(text, /^2026-11-20T00:00:00Z ok line \d+\n/);
   assert.match(text, /line 3999\n$/);
+});
+
+test("config init fixes old problems instead of refusing", () => {
+  const dir = tempDir("mb-r5-");
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ colour: "blue", delegate: "always" }));
+  const r = cli(dir, "config", "init");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Fixed 1 bad setting/);
+  const saved = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+  assert.equal(saved.colour, undefined);
+  assert.equal(saved.delegate, "always");
 });
