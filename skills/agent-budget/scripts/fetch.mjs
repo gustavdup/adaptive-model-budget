@@ -140,13 +140,16 @@ export function askClaude(claude, { timeoutMs = TIMEOUT_MS, env = process.env, d
       err ? reject(err) : resolve(value);
     };
     const timer = setTimeout(() => finish(new Error(`Claude Code did not answer within ${timeoutMs / 1000} s`)), timeoutMs);
+    const notFound = () => new Error(`could not find the claude command at ${where} (set MODEL_BUDGET_CLAUDE to its full path)`);
+    // Windows: Node refuses a missing .cmd or .bat with EINVAL rather than ENOENT, so check first.
+    if (typeof claude === "string" && platform === "win32" && !isFile(claude)) return finish(notFound());
     try {
       const plan = spawnPlan(typeof claude === "string" ? resolveClaude(claude, platform) : claude, { dir, platform });
       child = spawn(plan.cmd, plan.args, { cwd: tmpdir(), env: childEnv(env), stdio: ["pipe", "pipe", "ignore"], windowsHide: true, ...plan.options });
     } catch (e) {
       return finish(new Error(`could not start Claude Code: ${String(e.message).slice(0, 160)}`));
     }
-    child.on("error", (e) => finish(new Error(e.code === "ENOENT" ? `could not find the claude command at ${where} (set MODEL_BUDGET_CLAUDE to its full path)` : `could not start Claude Code: ${e.code ?? e.message}`)));
+    child.on("error", (e) => finish(e.code === "ENOENT" ? notFound() : new Error(`could not start Claude Code: ${e.code ?? e.message}`)));
     child.on("close", (code) => finish(new Error(`Claude Code exited without an answer (code ${code})`)));
     child.stdin.on("error", () => {});
     child.stdout.setEncoding("utf8");

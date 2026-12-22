@@ -1,6 +1,6 @@
 // Windows: finding and starting claude without a shell, and renames that retry.
-// Every test here runs on every OS (with a fake `platform` where needed), except the cmd.exe run at
-// the end, which needs a real cmd.exe. Temp folders only.
+// Every test here runs on every OS (with a fake `platform` where needed), except two: the exec-bit
+// check skips on Windows, and the cmd.exe run at the end needs a real cmd.exe. Temp folders only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -184,6 +184,10 @@ test("askClaude through an npm shim with a .js entry (any OS, as Windows would)"
   const rl = await askClaude(shim, { timeoutMs: 5000, platform: "win32", dir });
   assert.equal(rl.five_hour.utilization, 7);
   assert.equal(existsSync(dir), false, "no empty-mcp.json off the cmd.exe route");
+});
+
+test("askClaude on Windows says not found for a missing .cmd (Node would say EINVAL)", async () => {
+  await assert.rejects(askClaude(join(tmp(), "claude.cmd"), { timeoutMs: 2000, platform: "win32", dir: join(tmp(), "cfg") }), /could not find the claude command at .*claude\.cmd/);
 });
 
 test("askClaude through cmd.exe with a .bat (real Windows only)", { skip: process.platform === "win32" ? false : "needs cmd.exe" }, async () => {
