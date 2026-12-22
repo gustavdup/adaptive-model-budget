@@ -685,13 +685,15 @@ function whenOutText(whenOut) {
  * The pause sentence for the 5h window, or null. `pause` is extra.pause from pause.onHook; `used` and
  * `mins` are the line's own 5h % and minutes to its reset, so the sentence matches the head.
  * - limit_auto_pause off, or a stored no: none (the 5h advice stays).
- * - Not flagged by the two-reading rule, the reset within NEAR_RESET_MIN, or 100 % reached: none.
+ * - Not flagged by the two-reading rule, under the level (pauseLevel), the reset within
+ *   NEAR_RESET_MIN, or 100 % reached: none.
  * - on, or a stored yes: "on". ask with no answer yet: "ask".
  * A bad slice shows nothing: it must never break the line.
  */
 function pauseFor(cfg, pause, used, mins) {
   if (cfg.limit_auto_pause === "off" || !isObj(pause) || pause.flagged !== true) return null;
-  if (!Number.isInteger(used) || used < 0 || used >= 100 || !(mins > NEAR_RESET_MIN)) return null;
+  // The level counts on the line's own reading too, so the sentence never says "5h at 20%".
+  if (!Number.isInteger(used) || used < pauseLevel(cfg) || used >= 100 || !(mins > NEAR_RESET_MIN)) return null;
   if (typeof pause.wake !== "string" || !/^\d{1,2}:\d{2}$/.test(pause.wake)) return null;
   if (pause.answer === "no") return null;
   if (cfg.limit_auto_pause === "on" || pause.answer === "yes") return { kind: "on", text: SENTENCES.pauseOn(used, pause.wake) };
@@ -857,6 +859,13 @@ function extraSlots(cfg, extra) {
 }
 
 /**
+ * The resume sentence is left out while the 5h limit is out or reached again: the 5h advice then says
+ * to start nothing new, and both together would not fit the cap. said.resume stays false, so the
+ * pause module keeps it for a later prompt.
+ */
+const resumeFits = (fiveMode) => MODES.indexOf(fiveMode ?? "open") < MODES.indexOf("out");
+
+/**
  * The fan-out sentence: only with a fresh reading, the 5h and weekly windows open or steady, no 5h
  * advice or pause sentence, and N of 2 or more. `slotsFor` comes from costs.onHook; anything but a
  * whole number from 2 (cut to the fanout setting) shows nothing, and a throw is caught.
@@ -917,6 +926,7 @@ export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
     const five = fiveMode ? { mode: fiveMode, mins: fiveMins, pausing: pauseFor(cfg, extra?.pause, Math.round(still("five_hour").used), fiveMins) } : null;
     // No fresh reading: never the hard-task note, which spends more.
     const p = rolePlan(cfg, fableMode, weeklyMode, five, true);
+    if (!resumeFits(fiveMode)) slots.resume = "";
     const seen = [["five_hour", "5h"], ["seven_day", "week"], ["fable", "Fable"]].filter(([k]) => still(k)).map(([k, label]) => `${label} ${Math.round(still(k).used)}%`);
     const lastSeen = seen.length ? `: ${seen.join(", ")}` : "";
     const what =
@@ -966,6 +976,7 @@ export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
   const pausing = five_hour ? pauseFor(cfg, extra?.pause, five_hour.used, five_hour.resets_in_min) : null;
   const p = rolePlan(cfg, fable?.mode ?? null, seven_day?.mode ?? null, five_hour ? { mode: five_hour.mode, mins: five_hour.resets_in_min, pausing } : null);
   slots.fanout = fanoutText(cfg, extra?.slotsFor, five_hour, seven_day, p);
+  if (!resumeFits(five_hour?.mode)) slots.resume = "";
   const ageMin = Math.round(ageMs(limits.fetched_at, nowMs) / 60_000);
   const age = ageMs(limits.fetched_at, nowMs) > REFRESH_AFTER_MS ? ` Reading ${ageMin} min old${fail.note}.` : "";
   const headOf = (withPace) => `Budget: ${windowText("5h", five_hour, true, withPace)} · ${windowText("week", seven_day, true, withPace)} · ${windowText("Fable", fable, false, withPace)}.`;
