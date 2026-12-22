@@ -11,7 +11,8 @@ import { VERSION } from "./core.mjs";
 
 export const LABEL = "local.model-budget.refresh";
 export const CRON_MARKER = "# model-budget";
-export const SCRIPT_FILES = ["core.mjs", "history.mjs", "fetch.mjs", "transcripts.mjs", "job.mjs", "budget.mjs"];
+/** Every script the job's copy needs: every .mjs in the scripts folder (a test checks the list is whole). */
+export const SCRIPT_FILES = ["core.mjs", "history.mjs", "fetch.mjs", "transcripts.mjs", "job.mjs", "files.mjs", "prices.mjs", "sessions.mjs", "costs.mjs", "pause.mjs", "records.mjs", "doctor.mjs", "fixtures.mjs", "gate.mjs", "hook-entry.mjs", "budget.mjs"];
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 /** Single-quote for sh, safe for any path. */
@@ -83,7 +84,16 @@ export function editCrontab(current, add) {
   return kept.length ? `${kept.join("\n")}\n` : "";
 }
 
-const run = (cmd, args, input) => spawnSync(cmd, args, { encoding: "utf8", input, timeout: 10_000 });
+/**
+ * MODEL_BUDGET_NO_JOB set (the tests set it): start no process at all. The answer looks like a
+ * command that is not there, so every caller takes its "not available" path. On Windows an empty
+ * PATH does not hide system tools, so this is the real guard for tests.
+ */
+const noJob = () => Boolean(process.env.MODEL_BUDGET_NO_JOB);
+const run = (cmd, args, input) => {
+  if (noJob()) return { error: Object.assign(new Error(`${cmd}: not run (MODEL_BUDGET_NO_JOB is set)`), { code: "ENOENT" }), status: null, stdout: "", stderr: "" };
+  return spawnSync(cmd, args, { encoding: "utf8", input, timeout: 10_000 });
+};
 
 function readCrontab() {
   const r = run("crontab", ["-l"]);

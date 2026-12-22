@@ -123,3 +123,15 @@ export async function fetchLimits(prev, { claude, now = () => Date.now(), ask = 
     return { ok: false, file: { ...(prev ?? empty), last_error: { at: new Date(now()).toISOString(), message: String(e.message).slice(0, 300), count } } };
   }
 }
+
+// ---------- 1.4.0 contract (W0.1 stubs; W1.8 builds them) ----------
+
+/** { cmd, prefix }: how to start the claude found at `path` without a shell (Windows: npm shim rule). */
+export function resolveClaude(path, platform = process.platform) {
+  throw new Error("resolveClaude: not built");
+}
+
+/** One cmd.exe command line from the arguments ("" for an empty one); refuses unsafe characters. */
+export function cmdLine(args) {
+  throw new Error("cmdLine: not built");
+}
