@@ -147,9 +147,7 @@ test("the lines carry the sentences the cases check (the 1.3.0 ones, on this bra
   for (const n of ["ask", "lean", "wait"]) assert.doesNotMatch(lineOf(n).line, /Hard tasks/, n);
 });
 
-// The 1.4.0 sentences are empty slots on W1.10's branch (W1.1 fills them). The todo mark arms
-// itself: while a probe shows the slots are still empty, these are todo; once W1.1 is merged they
-// are real tests, with no mark to remove.
+// Each 1.4.0 fixture shows its own sentence.
 const NEW_SENTENCES = {
   fanout: SENTENCES.fanout(4),
   "pause-ask": SENTENCES.pauseAsk(96, "10:14"),
@@ -158,9 +156,8 @@ const NEW_SENTENCES = {
   nudge: SENTENCES.nudge(68),
   others: SENTENCES.others(2, 3),
 };
-const SLOTS_EMPTY = !lineOf("others").line.includes("other session");
 for (const [name, sentence] of Object.entries(NEW_SENTENCES)) {
-  test(`fixture ${name} shows its 1.4.0 sentence`, { todo: SLOTS_EMPTY && "W2.1: the new sentences are empty slots until W1.1 is merged" }, () => {
+  test(`fixture ${name} shows its 1.4.0 sentence`, () => {
     assert.ok(lineOf(name).line.includes(sentence), lineOf(name).line);
   });
 }
@@ -303,7 +300,7 @@ test("in fixture mode the hook prints exactly each fixture's line and writes not
   assert.deepEqual(readdirSync(parent), []);
 });
 
-test("the prompt hook runs through hook-entry.mjs, so evals get the fixture line", { todo: "W2.1: W1.2 moves UserPromptSubmit to hook-entry.mjs" }, () => {
+test("the prompt hook runs through hook-entry.mjs, so evals get the fixture line", () => {
   const hooks = JSON.parse(readFileSync(join(ROOT, "hooks", "hooks.json"), "utf8")).hooks;
   for (const ev of ["UserPromptSubmit", "PostToolUse"]) {
     for (const h of hooks[ev].flatMap((e) => e.hooks)) assert.match(`${h.command} ${(h.args ?? []).join(" ")}`, /hook-entry\.mjs/, ev);
