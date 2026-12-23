@@ -32,7 +32,7 @@ export const RESUME_FOR_MS = 7 * 24 * 3_600_000;
 export const MAX_RESET_AHEAD_MS = 6 * 3_600_000;
 /** The gate starts a background refresh when the reading is older than this and 5h is tight or worse. */
 export const GATE_REFRESH_MS = 5 * 60_000;
-/** refresh.lock: the rules are in files.mjs (stale after 60 s). `pause on|off` waits up to 2 s for it. */
+/** refresh.lock: the rules are in files.mjs (stale after 60 s). `pause on|off` waits up to 10 s for it. */
 const LOCK_WAIT_MS = 10_000;
 /** Caps that keep grace.json (written compact) well under the 16 KB read cap. */
 export const MAX_AGENTS = 60;
@@ -515,7 +515,7 @@ async function lockWithin(path, maxMs) {
 /**
  * `pause on` and `pause off`: { out, code }. The user's answer for the current 5h window.
  * - Refused (exit 1) with no current 5h reading, with the budget off, and `on` with limit_auto_pause=off.
- * - Both take refresh.lock (waiting up to 2 s). Without it: refused, nothing written.
+ * - Both take refresh.lock (waiting up to 10 s). Without it: refused, nothing written.
  * - `off` writes the answer first, then removes the PAUSE files listed in grace.json and clears it.
  */
 export async function pauseCommand(ctx, { lockWaitMs = LOCK_WAIT_MS } = {}) {

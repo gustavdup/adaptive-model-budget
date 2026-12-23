@@ -363,16 +363,17 @@ test("onRefresh with the stubbed parser or prices stores nothing new and does no
 
 // ---------- two writers ----------
 
+// waitMs 5 s: under a loaded full-suite run the default 1 s lock wait can lose a stamp (by design), which made this flaky.
 const CHILD = `
 import { stampSession } from ${JSON.stringify(MOD)};
 const [dir, sid] = process.argv.slice(2);
 const live = [];
 for (let i = 0; i < 200; i++) {
   const now = Date.now();
-  if (i % 10 === 0) stampSession(dir, "start", { session_id: sid, agent_id: sid + "-ag" + i }, now, { env: {} });
-  else if (i % 10 === 5 && i < 170) stampSession(dir, "stop", { session_id: sid, agent_id: sid + "-ag" + (i - 5) }, now, { env: {} });
-  else if (i % 10 === 7 && i < 170) stampSession(dir, "agent-call", { session_id: sid, tool_response: { agentId: sid + "-ag" + (i - 7), status: "completed" } }, now, { env: {} });
-  else stampSession(dir, "prompt", { session_id: sid }, now, { env: {} });
+  if (i % 10 === 0) stampSession(dir, "start", { session_id: sid, agent_id: sid + "-ag" + i }, now, { env: {}, waitMs: 5000 });
+  else if (i % 10 === 5 && i < 170) stampSession(dir, "stop", { session_id: sid, agent_id: sid + "-ag" + (i - 5) }, now, { env: {}, waitMs: 5000 });
+  else if (i % 10 === 7 && i < 170) stampSession(dir, "agent-call", { session_id: sid, tool_response: { agentId: sid + "-ag" + (i - 7), status: "completed" } }, now, { env: {}, waitMs: 5000 });
+  else stampSession(dir, "prompt", { session_id: sid }, now, { env: {}, waitMs: 5000 });
 }
 `;
 

@@ -151,3 +151,18 @@ test("the real othersView hands calibrate a bound two-argument busyIn", async ()
   const n = view.busyIn(Date.now() - 10 * MIN, Date.now() + MIN);
   assert.ok(Number.isFinite(n) && n >= 2, String(n));
 });
+
+test("a stored no beats limit_auto_pause=on: the gate allows and the line has no pause sentence", () => {
+  const { dir, limits } = folder(96);
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ limit_auto_pause: "on" }));
+  writeFileSync(join(dir, "pause.json"), JSON.stringify({ v: 1, window: limits.five_hour.resets_at, highReads: 2, flagged: true, answer: "no" }));
+  const g = node(GATE, [], dir, { input: JSON.stringify({ session_id: "s", cwd: tmp(), agent_id: "a1", tool_name: "Bash" }) });
+  assert.deepEqual([g.status, g.stdout], [0, ""]);
+  const line = node(BUDGET, ["check"], dir).stdout;
+  assert.match(line, /^Budget: 5h 96%/);
+  assert.doesNotMatch(line, /checkpoint and stop|pause the subagents/);
+  // And with yes the two agree the other way.
+  writeFileSync(join(dir, "pause.json"), JSON.stringify({ v: 1, window: limits.five_hour.resets_at, highReads: 2, flagged: true, answer: "yes" }));
+  assert.match(node(GATE, [], dir, { input: JSON.stringify({ session_id: "s", cwd: tmp(), agent_id: "a1", tool_name: "Bash" }) }).stdout, /Budget pause/);
+  assert.match(node(BUDGET, ["check"], dir).stdout, /checkpoint and stop/);
+});
