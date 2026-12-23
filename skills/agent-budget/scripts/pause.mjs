@@ -40,7 +40,7 @@ export const MAX_LIST = 10;
 export const MAX_PATH = 1024;
 
 export const START_NOTE = "Budget pause is on: if a tool call is denied for the budget, or a PAUSE file is in your checkpoint folder, write your checkpoint and stop.";
-export const R1 = (used) => `Budget pause: the 5h limit is at ${used}%. Write "PAUSED next: <step>" to your progress file now. If you work in your own worktree or branch, commit your work. Then stop and report. You have at most ${GRACE_CALLS} more tool calls.`;
+export const R1 = (used) => `Budget pause: the 5h limit is at ${used}%. Write "PAUSED next: <step>" to your progress file now, if your brief gave you one. If you work in your own worktree or branch, commit your work. Then stop and report. You have at most ${GRACE_CALLS} more tool calls.`;
 export const R2 = (used) => `Budget pause: the 5h limit is at ${used}%. Stop now and give your short report.`;
 const PAUSE_TEXT = (wake) => `${PAUSE_HEAD}${wake ?? "the 5h reset"}. Write "PAUSED next: <step>" to your progress file, commit if you work in your own worktree or branch, then stop and report.\n`;
 

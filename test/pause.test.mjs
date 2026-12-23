@@ -157,7 +157,7 @@ test("gateDecision: R1 first, then 6 grace calls, then R2", () => {
   const input = { agent_id: "a1", tool_name: "Bash" };
   let d = gateDecision(state, null, input, NOW);
   assert.deepEqual([d.reason, d.first], [R1(96), true]);
-  assert.match(d.reason, /^Budget pause: the 5h limit is at 96%\. Write "PAUSED next: <step>" to your progress file now\./);
+  assert.match(d.reason, /^Budget pause: the 5h limit is at 96%\. Write "PAUSED next: <step>" to your progress file now, if your brief gave you one\./);
   let g = d.grace;
   for (let i = 1; i <= GRACE_CALLS; i++) {
     d = gateDecision(state, g, input, NOW + i * 1000);
