@@ -8,9 +8,9 @@
 // Sibling modules are imported as namespaces and every call is wrapped: a module that is not built yet,
 // or that throws, gives "not available" for its check and never breaks the others.
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, posix, sep, win32 } from "node:path";
+import { dirname, join, posix, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERSION, clean, longUntil, pauseLevel, readingStatus, sameReset } from "./core.mjs";
 import { projectRoot, projectSlug, readJson } from "./files.mjs";
@@ -48,6 +48,8 @@ const short = (s, n = TEXT_MAX) => {
 };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const ago = (min) => (isNum(min) ? `${longUntil(Math.max(0, Math.round(min)))} ago` : "at an unknown time");
+/** A path as text: whole, but every control character (a new line included) shown as "?". */
+const pathText = (s) => String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, "?");
 /** Hashes from sessions.json are hex; anything else is shown as "?", so a tampered file cannot print a path. */
 const hex = (s) => (typeof s === "string" && /^[0-9a-f]{1,16}$/.test(s) ? s : "?");
 
@@ -84,20 +86,29 @@ export const DEFAULT_FNS = Object.freeze({
     return costs.calibration(c);
   },
   parseRecords: (raw) => records.parseRecords(raw),
+  // W1.7 exports it (not in the W0 stub); the fallback below is used until it is there.
+  registeredRoot: (rec, cwd) => (typeof records.registeredRoot === "function" ? records.registeredRoot(rec, cwd) : undefined),
   lstat: (p) => lstatSync(p),
+  stat: (p) => statSync(p),
   readdir: (p) => readdirSync(p),
   readJson: (p) => readJson(p),
   readText: (p) => readSmall(p),
   realpath: (p) => realpathSync(p),
 });
 
-/** A small text file (VERSION), or null. At most 256 bytes are used. */
+/** A small text file (VERSION), or null. Reads at most READ_CAP bytes; a longer file gives null. */
+const READ_CAP = 16 * 1024;
 function readSmall(p) {
+  let fd;
   try {
-    const t = readFileSync(p, "utf8");
-    return t.length > 256 ? null : t;
+    fd = openSync(p, "r");
+    const buf = Buffer.alloc(READ_CAP + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return n > READ_CAP ? null : buf.subarray(0, n).toString("utf8");
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch {}
   }
 }
 
@@ -126,8 +137,12 @@ function claudeFacts(ctx, fns) {
   const envKey = Object.keys(env ?? {}).find((k) => (platform === "win32" ? k.toUpperCase() : k) === "MODEL_BUDGET_CLAUDE");
   const norm = (s) => (platform === "win32" ? s.toLowerCase() : s);
   const how = envKey && env[envKey] === path ? "MODEL_BUDGET_CLAUDE" : pathDirs(env, platform).some((d) => norm(p.resolve(d)) === norm(p.dirname(p.resolve(path)))) ? "PATH" : "a usual install place";
-  const st = statOf(fns, path);
-  const out = { path, how, exists: st.exists && !st.dir };
+  // Follow links: ~/.local/bin/claude is usually a link to a versioned file, and a dangling one is not there.
+  let exists = false;
+  try {
+    exists = fns.stat(path).isFile();
+  } catch {}
+  const out = { path, how, exists };
   if (platform === "win32") {
     const r = attempt(() => fns.resolveClaude(path, platform));
     if (r.error) out.resolveError = r.error;
@@ -143,7 +158,7 @@ function hookFacts(dir, fns, nowMs) {
   const out = {};
   for (const name of HOOK_NAMES) {
     const s = seen[name];
-    const at = isObj(s) ? Date.parse(s.at) : NaN;
+    const at = isObj(s) && typeof s.at === "string" ? Date.parse(s.at) : NaN;
     out[name] = Number.isFinite(at) ? { ageMin: (nowMs - at) / 60_000, v: typeof s.v === "string" ? short(s.v, 20) : "" } : null;
   }
   return { seen: out };
@@ -152,7 +167,8 @@ function hookFacts(dir, fns, nowMs) {
 function versionFacts(dir, fns) {
   const scripts = fns.scriptsDir();
   const manifest = fns.readJson(join(scripts, "..", "..", "..", ".claude-plugin", "plugin.json"));
-  const plugin = isObj(manifest.value) && typeof manifest.value.version === "string" ? short(manifest.value.version, 20) : null;
+  const ours = isObj(manifest.value) && manifest.value.name === "model-budget" && typeof manifest.value.version === "string";
+  const plugin = ours ? short(manifest.value.version, 20) : null;
   const binText = fns.readText(join(dir, "bin", "VERSION"));
   const bin = typeof binText === "string" && binText.trim() ? short(binText.trim(), 20) : null;
   return { version: VERSION, plugin, bin };
@@ -236,6 +252,19 @@ function pauseFacts(ctx, fns) {
   };
 }
 
+/** Until records.registeredRoot is there: the project root itself (a worktree gives the main root), then the deepest root above cwd. */
+function fallbackRegistered(roots, root, cwd, fns) {
+  const real = (x) => attempt(() => fns.realpath(x)).value ?? x;
+  const rootReal = real(root);
+  const exact = roots.find((x) => x === root || x === rootReal || real(x) === rootReal);
+  if (exact) return exact;
+  const here = [resolve(cwd), real(cwd)];
+  const inside = (y, h) => h === y || h.startsWith(y.endsWith(sep) ? y : y + sep);
+  let best = null;
+  for (const x of roots) if ([x, real(x)].some((y) => here.some((h) => inside(y, h))) && (!best || x.length > best.length)) best = x;
+  return best;
+}
+
 function recordsFacts(ctx, fns) {
   const r = attempt(() => fns.parseRecords(fns.readJson(join(ctx.dir, "records.json")).value));
   const out = {};
@@ -248,9 +277,9 @@ function recordsFacts(ctx, fns) {
       const { root, repo } = pr.value;
       // Where progress-dir would point, worked out without making the folder or touching info/exclude.
       out.checkpoint = repo ? join(root, ".session", "agents") : join(ctx.dir, "progress", projectSlug(root));
-      const real = (x) => attempt(() => fns.realpath(x)).value ?? x;
-      const here = real(ctx.cwd);
-      out.registered = roots.find((x) => [x, real(x)].some((y) => here === y || here.startsWith(y.endsWith(sep) ? y : y + sep))) ?? null;
+      const viaModule = attempt(() => fns.registeredRoot(r.value, ctx.cwd));
+      const found = viaModule.value === undefined || viaModule.error ? fallbackRegistered(roots, root, ctx.cwd, fns) : viaModule.value;
+      out.registered = typeof found === "string" && found ? found : null;
       out.root = root;
     }
   }
@@ -264,10 +293,12 @@ function costFacts(ctx, fns) {
   const kinds = isObj(c.value?.kinds) ? c.value.kinds : {};
   const runs = Object.values(kinds).reduce((n, l) => n + (Array.isArray(l) ? l.length : 0), 0);
   const cal = attempt(() => fns.calibration(c.value));
+  // `dp` (W2.1): epoch seconds of the last run priced with priceOf(model).defaulted. Absent: nothing to say.
+  const dp = [c.value?.dp, fns.readJson(join(ctx.dir, "costs.json")).value?.dp].find((x) => isNum(x) && x > 0);
   return {
     kinds: Object.keys(kinds).length,
     runs,
-    defaultPrice: Object.keys(kinds).some((k) => k.startsWith("other/")),
+    defaultPriceAt: dp ? dp * 1000 : null,
     samples: Array.isArray(c.value?.cal) ? c.value.cal.length : 0,
     calibration: cal.value && isObj(cal.value) ? { stable: cal.value.stable === true, ppd: isNum(cal.value.ppd) ? cal.value.ppd : null } : null,
   };
@@ -306,6 +337,7 @@ export function gatherFacts(ctx, fns = {}) {
     versions: group(() => versionFacts(ctx.dir, f)),
     job: group(() => ({ status: short(f.jobStatus({ platform: ctx.platform, home: f.home() }), 120) })),
     reading: group(() => ({ enabled: ctx.cfg.enabled, ...readingFacts(ctx, f) })),
+    enabled: ctx.cfg?.enabled,
     locks: group(() => lockFacts(ctx.dir, f, ctx.nowMs)),
     modes: group(() => modeFacts(ctx.dir, f, ctx.platform)),
     settings: group(() => settingsFacts(ctx.cfg)),
@@ -325,7 +357,7 @@ const unavailable = (name, error) => row(name, "warn", `not available (${error})
 function nodeRow(n) {
   if (n.error) return unavailable("node", n.error);
   const major = Number.parseInt(n.version, 10);
-  return major >= 18 ? row("node", "ok", `${n.version} at ${n.path}.`) : row("node", "fail", `${n.version} at ${n.path}: Node 18 or newer is needed.`, "install Node 18 or newer.");
+  return major >= 18 ? row("node", "ok", `${n.version} at ${pathText(n.path)}.`) : row("node", "fail", `${n.version} at ${pathText(n.path)}: Node 18 or newer is needed.`, "install Node 18 or newer.");
 }
 
 function platformRow(p) {
@@ -338,29 +370,35 @@ function claudeRow(c) {
   const fix = "set MODEL_BUDGET_CLAUDE to the full path of claude.";
   if (c.error) return row("claude", "fail", `could not look for claude (${c.error}).`, fix);
   if (!c.path) return row("claude", "fail", "not found on PATH or in the usual install places.", fix);
-  if (!c.exists) return row("claude", "fail", `${c.path} (from ${c.how}) is not there.`, fix);
+  if (!c.exists) return row("claude", "fail", `${pathText(c.path)} (from ${c.how}) is not there (or is a link to nothing).`, fix);
   let how = "";
-  if (c.resolveError) return row("claude", "fail", `${c.path} (from ${c.how}) cannot be started: ${c.resolveError}.`, "set MODEL_BUDGET_CLAUDE to claude.exe or the npm claude.cmd.");
+  if (c.resolveError) return row("claude", "fail", `${pathText(c.path)} (from ${c.how}) cannot be started: ${c.resolveError}.`, "set MODEL_BUDGET_CLAUDE to claude.exe or the npm claude.cmd.");
   if (c.resolved) {
     if (c.resolved.viaCmd) how = " Starts through cmd.exe (no package entry found beside the npm shim).";
-    else if (c.resolved.cmd !== c.path || c.resolved.prefix.length) how = ` Starts as ${[c.resolved.cmd, ...c.resolved.prefix].join(" ")}.`;
+    else if (c.resolved.cmd !== c.path || c.resolved.prefix.length) how = ` Starts as ${pathText([c.resolved.cmd, ...c.resolved.prefix].join(" "))}.`;
     else how = " Starts directly.";
   }
-  return row("claude", "ok", `${c.path} (from ${c.how}); not started.${how}`);
+  return row("claude", "ok", `${pathText(c.path)} (from ${c.how}); not started.${how}`);
 }
 
-function hooksRow(h, version) {
+function hooksRow(h, version, enabled, plugin) {
   if (h.error) return row("hooks", "warn", `seen.json cannot be read (${h.error}).`, "it is rewritten by the next hook run.");
   const parts = HOOK_NAMES.map((n) => `${n} ${h.seen[n] ? ago(h.seen[n].ageMin) : "never"}`);
   const text = `last run (to 10 min): ${parts.join(", ")}.`;
   if (!h.seen.hook) {
-    return row("hooks", "warn", text, "the prompt hook has never run: enable the plugin (/plugin), restart Claude Code, and use Claude Code 2.1.301 or newer. A skill copied on its own has no hooks.");
+    if (plugin === null && !HOOK_NAMES.some((n) => h.seen[n])) return row("hooks", "ok", `${text} No plugin.json beside the scripts: a skill copied on its own has no hooks, and that is fine.`);
+    return row("hooks", "warn", text, "the prompt hook has never run: enable the plugin (/plugin), restart Claude Code, and use Claude Code 2.1.301 or newer.");
   }
-  const old = HOOK_NAMES.filter((n) => h.seen[n] && h.seen[n].v && h.seen[n].v !== version);
-  if (old.length) return row("hooks", "warn", `${text} ${old.join(", ")} last ran an older version.`, "restart Claude Code so the hooks run the new scripts.");
+  // Only the prompt hook decides: it runs on every prompt. The others can keep an old stamp for days.
   const more = [];
+  for (const n of HOOK_NAMES.slice(1)) {
+    const st = h.seen[n];
+    if (st && st.v && st.v !== version) more.push(`${n} last ran ${ago(st.ageMin)}, before the update: normal until it next runs.`);
+  }
   if (!h.seen["agent-start"]) more.push("agent-start never: normal until a subagent runs.");
-  if (!h.seen.gate) more.push("gate never: it records only tool calls inside subagents.");
+  if (enabled === "off") more.push("gate: it does not run while the budget is off.");
+  else if (!h.seen.gate) more.push("gate never: it records only tool calls inside subagents.");
+  if (h.seen.hook.v && h.seen.hook.v !== version) return row("hooks", "warn", `${text} The prompt hook last ran ${h.seen.hook.v}.`, "restart Claude Code so the hooks run the new scripts (just after an update, the stamp can lag up to 10 min).", more);
   return row("hooks", "ok", text, null, more);
 }
 
@@ -368,7 +406,11 @@ function versionsRow(v) {
   if (v.error) return unavailable("versions", v.error);
   const text = `scripts ${v.version}, plugin.json ${v.plugin ?? "not present (skill-only install)"}, job copy ${v.bin ?? "none"}.`;
   if (v.plugin && v.plugin !== v.version) return row("versions", "fail", text, "reinstall the plugin: its files do not match.");
-  if (v.bin && v.bin !== v.version) return row("versions", "warn", text, "the next prompt hook copies these scripts to the job when they are newer; restart Claude Code if it stays.");
+  if (v.bin && v.bin !== v.version) {
+    const newer = v.bin.localeCompare(v.version, undefined, { numeric: true }) > 0;
+    if (newer) return row("versions", "warn", text, "the job copy is newer than these scripts and is never replaced by older ones: update the plugin.");
+    return row("versions", "warn", text, "the next prompt hook copies these scripts to the job when they are newer; restart Claude Code if it stays.");
+  }
   return row("versions", "ok", text);
 }
 
@@ -417,7 +459,7 @@ function modesRow(m, dir) {
   if (m.missing) return row("modes", "ok", "the folder is not made yet (the first check makes it).");
   if (!m.wrong.length) return row("modes", "ok", `folder 0700, files 0600 (${plural(m.checked, "entry", "entries")}).`);
   const list = m.wrong.slice(0, 6).map((w) => `${w.name} ${w.mode.toString(8).padStart(4, "0")}`).join(", ");
-  return row("modes", "warn", `want folders 0700 and files 0600: ${list}${m.wrong.length > 6 ? ", ..." : ""}.`, `chmod 700 the folder and its subfolders and 600 its files, in ${dir}.`);
+  return row("modes", "warn", `want folders 0700 and files 0600: ${list}${m.wrong.length > 6 ? ", ..." : ""}.`, `chmod 700 the folder and its subfolders and 600 its files, in ${pathText(dir)}.`);
 }
 
 function settingsRow(s) {
@@ -442,8 +484,8 @@ function pauseRow(p) {
 
 function recordsRow(r, records) {
   const more = [];
-  if (r.checkpoint) more.push(`Checkpoint folder (progress-dir): ${r.checkpoint}`);
-  const here = r.root === undefined ? "the current folder is not known" : r.registered ? `this folder is under ${r.registered}` : "this folder is not registered";
+  if (r.checkpoint) more.push(`Checkpoint folder (progress-dir): ${pathText(r.checkpoint)}`);
+  const here = r.root === undefined ? "the current folder is not known" : r.registered ? `this folder is under ${pathText(r.registered)}` : "this folder is not registered";
   const text = `${plural(r.roots, "registered root")}; ${here}.`;
   if (r.error) return row("records", "warn", `records.json not available (${r.error}). ${here[0].toUpperCase()}${here.slice(1)}.`, null, more);
   if (records === "on" && !r.registered && r.root !== undefined) return row("records", "warn", text, "run records init in this project (or /model-budget:budget-setup).", more);
@@ -461,7 +503,7 @@ function costRow(c) {
 
 function pricesRow(p, cost, nowMs) {
   if (p.error) return unavailable("prices", p.error);
-  const dflt = cost && !cost.error && cost.defaultPrice ? " A default price was used for a model not in the table." : "";
+  const dflt = cost && !cost.error && isNum(cost.defaultPriceAt) ? ` A default price was used ${ago((nowMs - cost.defaultPriceAt) / 60_000)} for a model not in the table.` : "";
   if (!p.asOf || !Number.isFinite(Date.parse(p.asOf))) return row("prices", "warn", `no price table date.${dflt}`, "update the plugin.");
   const days = Math.floor((nowMs - Date.parse(p.asOf)) / 86_400_000);
   const text = `checked ${short(p.asOf, 10)} (${plural(Math.max(0, days), "day")} ago).${dflt}`;
@@ -473,7 +515,7 @@ function pricesRow(p, cost, nowMs) {
 function sessionsRow(s) {
   if (s.error) return unavailable("sessions", s.error);
   const rows = s.rows.filter(isObj);
-  if (!rows.length) return row("sessions", "ok", "no other active local sessions.");
+  if (!rows.length) return row("sessions", "ok", "no active local sessions.");
   let near = false;
   const more = rows.map((r) => {
     const agents = (Array.isArray(r.agents) ? r.agents : []).filter(isObj).slice(0, 12);
@@ -495,24 +537,32 @@ function sessionsRow(s) {
 
 /** Pure: the report rows ({ name, level: ok|warn|fail, text, fix, more }) from the facts, in check order. */
 export function doctorReport(facts) {
-  const records = facts.settings?.records;
-  return [
-    nodeRow(facts.node),
-    platformRow(facts.platform),
-    claudeRow(facts.claude),
-    hooksRow(facts.hooks, facts.version),
-    versionsRow(facts.versions),
-    jobRow(facts.job, facts.platform?.platform),
-    readingRow(facts.reading),
-    locksRow(facts.locks),
-    modesRow(facts.modes, facts.dir),
-    settingsRow(facts.settings),
-    pauseRow(facts.pause),
-    recordsRow(facts.records, records),
-    costRow(facts.cost),
-    pricesRow(facts.prices, facts.cost, facts.nowMs),
-    sessionsRow(facts.sessions),
+  const f = isObj(facts) ? facts : {};
+  const checks = [
+    ["node", () => nodeRow(f.node)],
+    ["platform", () => platformRow(f.platform)],
+    ["claude", () => claudeRow(f.claude)],
+    ["hooks", () => hooksRow(f.hooks, f.version, f.enabled ?? f.settings?.enabled, f.versions?.plugin ?? null)],
+    ["versions", () => versionsRow(f.versions)],
+    ["job", () => jobRow(f.job, f.platform?.platform)],
+    ["reading", () => readingRow(f.reading)],
+    ["locks", () => locksRow(f.locks)],
+    ["modes", () => modesRow(f.modes, f.dir)],
+    ["settings", () => settingsRow(f.settings)],
+    ["pause", () => pauseRow(f.pause)],
+    ["records", () => recordsRow(f.records, f.settings?.records)],
+    ["cost", () => costRow(f.cost)],
+    ["prices", () => pricesRow(f.prices, f.cost, f.nowMs)],
+    ["sessions", () => sessionsRow(f.sessions)],
   ];
+  // One row that throws says "not available" for that check only.
+  return checks.map(([name, make]) => {
+    try {
+      return make();
+    } catch (e) {
+      return unavailable(name, short(e instanceof Error ? e.message : e));
+    }
+  });
 }
 
 /** The report as text: a summary line, then one line per check (more lines indented under it). */
@@ -524,7 +574,8 @@ export function formatReport(rows, version = VERSION) {
     out.push(`${level.padEnd(5)}${r.name}: ${r.text}${r.fix ? ` Fix: ${r.fix}` : ""}`);
     for (const m of r.more ?? []) out.push(`       ${m}`);
   }
-  return out.map((l) => l.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ")).join("\n");
+  // Each item is one line: any control character, a new line included, becomes a space before the join.
+  return out.map((l) => l.replace(/[\u0000-\u001f\u007f]/g, " ")).join("\n");
 }
 
 // ---------- --check ----------
@@ -538,7 +589,7 @@ async function defaultCheck(ctx, fetch) {
 
 function checkText(r) {
   if (r.busy) return { out: "Usage check: another check is running. Try again in a minute.", code: 1 };
-  if (!r.ok) return { out: `Usage check: failed: ${short(r.error ?? "unknown error")}. Fix: run doctor for the details.`, code: 1 };
+  if (!r.ok) return { out: `Usage check: failed: ${short(r.error ?? "unknown error", 160)}. Fix: run doctor for the details.`, code: 1 };
   const pct = (w) => (isNum(w?.used) ? `${Math.round(w.used)} %` : "none");
   const l = r.limits ?? {};
   return { out: `Usage check: pass. 5h ${pct(l.five_hour)}, week ${pct(l.seven_day)}, Fable ${pct(l.fable)}.`, code: 0 };
@@ -559,5 +610,9 @@ export async function doctorCommand(ctx, fns = {}) {
       return checkText({ ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   }
-  return { out: formatReport(doctorReport(gatherFacts(ctx, fns))), code: 0 };
+  try {
+    return { out: formatReport(doctorReport(gatherFacts(ctx, fns))), code: 0 };
+  } catch (e) {
+    return { out: `model-budget doctor ${VERSION}: the report failed (${short(e instanceof Error ? e.message : e)}).`, code: 0 };
+  }
 }
