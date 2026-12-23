@@ -2,7 +2,7 @@
 // Temp folders only. The transcript parser and the prices are fakes; no real transcript is read.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir, NO_MODES } from "./safe-env.mjs";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../skills/agent-budget/scripts/costs.mjs";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
 import { resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { MAX_LINE_CHARS } from "../skills/agent-budget/scripts/transcripts.mjs";
 
 // ---------- fakes ----------
 
@@ -370,6 +371,41 @@ function projectsWith(id, lines) {
   writeFileSync(file, lines.length ? `${lines.join("\n")}\n` : "");
   return { projects, file };
 }
+
+test("agentCost drops a line past the line cap without building it, and stops at its time limit (W3.3 m4)", async () => {
+  const d = tempDir();
+  const f = join(d, "long.jsonl");
+  const long = `{"usage":1,"pad":"${"x".repeat(MAX_LINE_CHARS + 10)}"}`;
+  writeFileSync(f, `${usageLine("a", "opus", iso(T0), { output: 1000 })}\n${long}\n${usageLine("b", "opus", iso(T0 + 60_000), { output: 500 })}\n`);
+  let calls = 0;
+  const c = await agentCost(f, (l) => (calls++, parse(l)), { usdOf });
+  assert.equal(c.tok, 1500);
+  assert.equal(calls, 2, "the long line never reaches the parser");
+  // Out of time before the end: unreadable for now, priced at a later refresh.
+  const many = join(d, "many.jsonl");
+  writeFileSync(many, `${usageLine("a", "opus", iso(T0), { output: 1 })}\n`.repeat(5000));
+  let t = 0;
+  assert.equal(await agentCost(many, parse, { usdOf, clock: () => (t += 30_000) }), null);
+});
+
+test("findAgentFile follows no link: not a linked subagents folder, workflows folder or file (W3.3 m7)", { skip: process.platform === "win32" ? "links need rights on Windows" : false }, async () => {
+  const { projects, file } = projectsWith("ln1", [usageLine("k", "opus", iso(T0), { output: 1 })]);
+  const stop = { p: shortHash("-tmp-some-project"), s: shortHash("sess-uuid-1"), id: "ln1" };
+  assert.equal(findAgentFile(projects, stop), file);
+  const outside = join(tempDir(), "elsewhere");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "agent-ln2.jsonl"), "");
+  const sess2 = join(projects, "-tmp-some-project", "sess-uuid-2");
+  mkdirSync(sess2);
+  symlinkSync(outside, join(sess2, "subagents"));
+  assert.equal(findAgentFile(projects, { p: stop.p, s: shortHash("sess-uuid-2"), id: "ln2" }), null, "linked subagents folder");
+  const sub = join(projects, "-tmp-some-project", "sess-uuid-1", "subagents");
+  symlinkSync(join(outside, "agent-ln2.jsonl"), join(sub, "agent-ln3.jsonl"));
+  assert.equal(findAgentFile(projects, { ...stop, id: "ln3" }), null, "linked file");
+  mkdirSync(join(sub, "workflows"));
+  symlinkSync(outside, join(sub, "workflows", "wf_1"));
+  assert.equal(findAgentFile(projects, { ...stop, id: "ln2" }), null, "linked workflow folder");
+});
 
 test("end to end: kind from the agent hook, cost at the stop, joined at refresh; nothing private stored", async () => {
   const dir = tempDir();

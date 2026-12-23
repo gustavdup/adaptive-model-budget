@@ -188,6 +188,14 @@ test("excludePath: plain repo, worktree, no repo, and the line added once", () =
   assert.equal(readFileSync(ex2, "utf8"), ".session/\n");
   assert.equal(readdirSync(fresh).includes(".gitignore"), false, "never .gitignore");
 
+  // Over the 16 KB read cap: left alone, never read whole.
+  const big = plainRepo();
+  const ex3 = join(big, ".git", "info", "exclude");
+  const huge = `${"# x\n".repeat(5000)}`;
+  writeFileSync(ex3, huge);
+  assert.equal(excludePath(big), ex3);
+  assert.equal(readFileSync(ex3, "utf8"), huge);
+
   assert.equal(excludePath(tmp()), null);
 });
 

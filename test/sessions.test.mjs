@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
@@ -306,6 +306,21 @@ test("spendRates: per session, by base name, with agent files; old files ignored
   // sid-1: k1 at its last numbers (1000) + 500 + 500 = 2000 tokens = $2 in 30 min = $4/h. k2 is too old.
   assert.deepEqual(r, { [H("sid-1")]: 4, [H("sid-2")]: 0.5 });
   assert.deepEqual(Object.keys(seen).sort(), [H("sid-1"), H("sid-2")].sort());
+});
+
+test("spendRates follows no linked subagents or workflows folder (W3.3 m7)", winSkip("links need rights on Windows"), async () => {
+  const root = join(realpathSync(tempDir()), "projects");
+  const outside = join(realpathSync(tempDir()), "elsewhere");
+  transcript(join(outside, "agent-z.jsonl"), [line("kz", NOW - 2 * MIN, 9000)]);
+  transcript(join(outside, "wf", "agent-w.jsonl"), [line("kw", NOW - 2 * MIN, 9000)]);
+  transcript(join(root, "proj-a", "sid-1.jsonl"), [line("k1", NOW - 5 * MIN, 1000)]);
+  mkdirSync(join(root, "proj-a", "sid-1"));
+  symlinkSync(outside, join(root, "proj-a", "sid-1", "subagents"));
+  transcript(join(root, "proj-a", "sid-2.jsonl"), [line("k2", NOW - 5 * MIN, 1000)]);
+  mkdirSync(join(root, "proj-a", "sid-2", "subagents"), { recursive: true });
+  symlinkSync(join(outside, "wf"), join(root, "proj-a", "sid-2", "subagents", "workflows"));
+  const r = await spendRates(root, NOW, fakeParse, fakeUsd);
+  assert.deepEqual(r, { [H("sid-1")]: 2, [H("sid-2")]: 2 }, "only the session files are priced");
 });
 
 test("spendRates: the newest 12 files only; a 5 MB file is read only from its tail", async () => {

@@ -10,7 +10,7 @@
 //   before its start, at minus the stop time. It lives 10 minutes;
 // - u: US dollars per hour, from transcript tails, with transcripts=on only.
 
-import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectRoot, readJson, readTail, shortHash, writeAtomic } from "./files.mjs";
 import { projectsDir, usageFromLine } from "./transcripts.mjs";
@@ -393,6 +393,14 @@ const listDir = (p) => {
 };
 
 /** Recent transcript files: [{ path, sid, mtimeMs }]. Main files and agent files (item 11's layout). */
+const realDir = (p) => {
+  try {
+    return lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 function recentFiles(root, sinceMs) {
   const out = [];
   const add = (path, sid) => {
@@ -409,8 +417,10 @@ function recentFiles(root, sinceMs) {
       if (f.isFile() && f.name.endsWith(".jsonl")) add(join(pdir, f.name), f.name.slice(0, -6));
       else if (f.isDirectory()) {
         const sub = join(pdir, f.name, "subagents");
+        if (!realDir(sub)) continue; // a link named subagents (or workflows) is not followed
         for (const a of jsonl(sub)) add(join(sub, a.name), f.name);
         const wf = join(sub, "workflows");
+        if (!realDir(wf)) continue;
         for (const w of listDir(wf)) if (w.isDirectory() && w.name.startsWith("wf_")) for (const a of jsonl(join(wf, w.name))) add(join(wf, w.name, a.name), f.name);
       }
     }

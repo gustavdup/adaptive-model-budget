@@ -13,12 +13,11 @@
 //                                       continued agent (same id, same transcript) counts only its increase
 // `t` is epoch seconds. costs.json keeps the measured kinds, the calibration and its working state.
 
-import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendLine, readJson, renameRetry, shortHash, writeAtomic, READ_CAP } from "./files.mjs";
 import { priceOf, usdOf as priceUsd } from "./prices.mjs";
-import { projectsDir, usageFromLine } from "./transcripts.mjs";
+import { MAX_FILE_BYTES, projectsDir, readLines, usageFromLine } from "./transcripts.mjs";
 import { buildBudget, sameReset } from "./core.mjs";
 
 // ---------- constants ----------
@@ -103,6 +102,8 @@ const TS_RE = /"timestamp":"([^"]{10,40})"/;
 
 /** Keys remembered per file for the growing-repeat rule (as the transcript scan does). */
 const MEMORY_KEYS = 64;
+/** The most time one agent transcript read may take. Past it, the agent is priced in a later refresh. */
+const AGENT_READ_MS = 20_000;
 
 /**
  * Stream one agent transcript with the injected parser (`usageFromLine`): tokens per model, priced.
@@ -113,24 +114,23 @@ const MEMORY_KEYS = 64;
  * (ms) or null. `minAfter` is the minutes from the first line after `after` (ms) to the last usage: the
  * active time of a continued agent. `usdOf` is injectable for tests; it defaults to the price table.
  */
-export async function agentCost(path, parse, { usdOf = priceUsd, after = null } = {}) {
+export async function agentCost(path, parse, { usdOf = priceUsd, after = null, clock = Date.now } = {}) {
   if (typeof path !== "string" || typeof parse !== "function") return null;
   const perModel = new Map();
   const memory = new Map();
   let first = null;
   let firstAfter = null;
   let last = null;
-  const ok = await new Promise((resolve) => {
-    let stream;
-    try {
-      stream = createReadStream(path, { encoding: "utf8" });
-    } catch {
-      return resolve(false);
-    }
-    stream.on("error", () => resolve(false));
-    const rl = createInterface({ input: stream, crlfDelay: Infinity });
-    rl.on("error", () => resolve(false));
-    rl.on("line", (line) => {
+  // Line by line with the scan's line cap (a longer line is dropped, never built), a file-size cap and
+  // a time limit. A file over the cap, or one not read to its end, is unreadable for now.
+  try {
+    if (statSync(path).size > MAX_FILE_BYTES) return null;
+  } catch {
+    return null;
+  }
+  const ok = await readLines(
+    path,
+    (line) => {
       if (first === null || (after !== null && firstAfter === null)) {
         const m = TS_RE.exec(line);
         const ts = m ? timeOf(m[1]) : null;
@@ -175,9 +175,10 @@ export async function agentCost(path, parse, { usdOf = priceUsd, after = null } 
         memory.set(key, seen);
         if (memory.size > MEMORY_KEYS) memory.delete(memory.keys().next().value);
       }
-    });
-    rl.on("close", () => resolve(true));
-  });
+    },
+    clock() + AGENT_READ_MS,
+    clock,
+  );
   if (!ok) return null;
   let usd = 0;
   let tok = 0;
@@ -600,17 +601,33 @@ export function dropFiles(dir) {
  * found by the short hashes of the project and session folder names. null when gone.
  */
 export function findAgentFile(projects, stop) {
+  // Links are never followed: each folder and the file itself must be real (as the rhythm scan).
+  const isDir = (p) => {
+    try {
+      return lstatSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const isFile = (p) => {
+    try {
+      return lstatSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
   try {
-    const proj = readdirSync(projects).find((n) => shortHash(n) === stop.p);
+    const proj = readdirSync(projects, { withFileTypes: true }).find((d) => d.isDirectory() && shortHash(d.name) === stop.p);
     if (!proj) return null;
-    const sess = readdirSync(join(projects, proj), { withFileTypes: true }).find((d) => d.isDirectory() && shortHash(d.name) === stop.s);
+    const sess = readdirSync(join(projects, proj.name), { withFileTypes: true }).find((d) => d.isDirectory() && shortHash(d.name) === stop.s);
     if (!sess) return null;
-    const sub = join(projects, proj, sess.name, "subagents");
+    const sub = join(projects, proj.name, sess.name, "subagents");
+    if (!isDir(sub)) return null;
     const name = `agent-${stop.id}.jsonl`;
-    if (existsSync(join(sub, name))) return join(sub, name);
+    if (isFile(join(sub, name))) return join(sub, name);
     const wf = join(sub, "workflows");
-    if (!existsSync(wf)) return null;
-    for (const d of readdirSync(wf)) if (existsSync(join(wf, d, name))) return join(wf, d, name);
+    if (!isDir(wf)) return null;
+    for (const d of readdirSync(wf, { withFileTypes: true })) if (d.isDirectory() && isFile(join(wf, d.name, name))) return join(wf, d.name, name);
     return null;
   } catch {
     return null;
