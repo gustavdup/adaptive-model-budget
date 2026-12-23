@@ -3,10 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tempDir } from "./safe-env.mjs";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BLOCKS, WEEK_MS, blockIndex, sharesFromEvents } from "../skills/agent-budget/scripts/history.mjs";
-import { MEMORY_KEYS, eventFromLine, mergeUsage, scanTranscripts, transcriptFiles, usageFromLine, usageMemory } from "../skills/agent-budget/scripts/transcripts.mjs";
+import { MAX_LINE_CHARS, MEMORY_KEYS, eventFromLine, mergeUsage, scanTranscripts, transcriptFiles, usageFromLine, usageMemory } from "../skills/agent-budget/scripts/transcripts.mjs";
 import { usdOf } from "../skills/agent-budget/scripts/prices.mjs";
 import { loadHistory, refresh, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
 
@@ -199,6 +199,61 @@ test("the scan counts a reply repeated in a second file once", async () => {
   writeFileSync(join(root, "p", "one.jsonl"), `${line}\n`);
   writeFileSync(join(root, "p", "two.jsonl"), `${line}\n${asst({ id: "msg_x", at: now - D, usage: { output_tokens: 100 } })}\n`);
   assert.equal((await scanTranscripts({ root, nowMs: now })).events, 2);
+});
+
+test("a model named like an Object.prototype key never reaches a prototype", () => {
+  for (const model of ["__proto__", "constructor", "toString", "prototype", "hasOwnProperty"]) {
+    assert.equal(usageFromLine(asst({ model, usage: { input_tokens: 5 } })), null, model);
+    const total = {};
+    mergeUsage(total, [{ key: null, model, at: 0, input: 5, output: 0, cache_read: 0, cache_5m: 0, cache_1h: 0 }], usageMemory());
+    assert.deepEqual(Object.keys(total), [], model);
+  }
+  assert.equal({}.input, undefined);
+  assert.equal(Object.prototype.input, undefined);
+});
+
+test("iterations that give nothing fall back to the top-level usage", () => {
+  const u = usageFromLine(asst({ usage: { input_tokens: 7, output_tokens: 3, iterations: [{ type: "message", input_tokens: 0, output_tokens: 0 }, "junk"] } }));
+  assert.deepEqual(u.map((e) => [e.model, e.input, e.output]), [["claude-opus-5-5", 7, 3]]);
+});
+
+test("a link named subagents is not followed", { skip: process.platform === "win32" }, () => {
+  const root = tempDir("mb-tr-");
+  const elsewhere = tempDir("mb-tr-other-");
+  const now = Date.now();
+  mkdirSync(join(root, "p", "sess"), { recursive: true });
+  writeFileSync(join(elsewhere, "agent-1.jsonl"), `${asst({ at: now - D })}\n`);
+  symlinkSync(elsewhere, join(root, "p", "sess", "subagents"));
+  assert.deepEqual(transcriptFiles(root, now - 35 * D), []);
+});
+
+test("an over-long line is dropped as it is read, and the next line still counts", async () => {
+  const root = tempDir("mb-tr-");
+  const now = Date.now();
+  mkdirSync(join(root, "p"), { recursive: true });
+  const huge = `{"type":"assistant","usage":"${"x".repeat(MAX_LINE_CHARS + 10)}"}`;
+  writeFileSync(join(root, "p", "a.jsonl"), `${huge}\n${asst({ at: now - D })}\n`);
+  writeFileSync(join(root, "p", "b.jsonl"), "y".repeat(MAX_LINE_CHARS + 70_000)); // no newline at all
+  writeFileSync(join(root, "p", "c.jsonl"), `${asst({ id: "msg_c", at: now - D })}\r\n`); // CRLF, no trailing line
+  const r = await scanTranscripts({ root, nowMs: now });
+  assert.equal(r.read, 3);
+  assert.equal(r.events, 2);
+});
+
+test("the time limit is checked inside a file too", async () => {
+  const root = tempDir("mb-tr-");
+  const now = Date.now();
+  mkdirSync(join(root, "p"), { recursive: true });
+  const lines = [];
+  for (let i = 0; i < 10_000; i++) lines.push(asst({ id: `m${i}`, at: now - D }));
+  writeFileSync(join(root, "p", "big.jsonl"), `${lines.join("\n")}\n`);
+  let calls = 0;
+  // The first two readings (the start and the check before the file) are in time; then time is up.
+  const clock = () => (++calls <= 2 ? 0 : 1e15);
+  const r = await scanTranscripts({ root, nowMs: now, timeoutMs: 1000, clock });
+  assert.equal(r.read, 1);
+  assert.ok(r.events > 0 && r.events < 10_000, `stopped inside the file (${r.events})`);
+  assert.equal((await scanTranscripts({ root, nowMs: now })).events, 10_000);
 });
 
 test("sharesFromEvents sums weights per block", () => {

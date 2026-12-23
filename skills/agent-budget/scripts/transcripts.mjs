@@ -6,10 +6,9 @@
 // cost in each 4-hour block of the week. It never keeps, prints or sends any message text. It streams
 // each file line by line, so this is the one place that reads more than 16 KB.
 
-import { createReadStream, readdirSync, statSync } from "node:fs";
+import { createReadStream, lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { sharesFromEvents } from "./history.mjs";
 import { usdOf } from "./prices.mjs";
 
@@ -17,7 +16,10 @@ const LOOKBACK_MS = 35 * 24 * 3_600_000;
 const MAX_FILE_BYTES = 1024 * 1024 * 1024;
 /** A safety cap on how many files are listed. The newest are kept. */
 const MAX_FILES = 5000;
-const MAX_LINE_CHARS = 2_000_000;
+/** A longer line is dropped while it is read, never built in full. */
+export const MAX_LINE_CHARS = 2_000_000;
+/** The time limit is checked every this many lines inside a file, not only between files. */
+const LINES_PER_CHECK = 2000;
 /** How many recent keys each file remembers, so a growing repeat adds only its increase. */
 export const MEMORY_KEYS = 64;
 const FIELDS = ["input", "output", "cache_read", "cache_5m", "cache_1h"];
@@ -61,6 +63,11 @@ export function transcriptFiles(root, sinceMs) {
       if (s.isFile() && s.name.endsWith(".jsonl")) add(join(pdir, s.name));
       else if (s.isDirectory()) {
         const sub = join(pdir, s.name, "subagents");
+        let real = false;
+        try {
+          real = lstatSync(sub).isDirectory(); // a link named subagents is not followed
+        } catch {}
+        if (!real) continue;
         for (const a of list(sub)) {
           if (a.isFile() && SUBAGENT_FILE.test(a.name)) add(join(sub, a.name));
           else if (a.isDirectory() && a.name === "workflows") {
@@ -80,7 +87,9 @@ export function transcriptFiles(root, sinceMs) {
 
 const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : null);
 const count = (x) => (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= TOKENS_MAX ? x : 0);
-const modelName = (x) => (typeof x === "string" && MODEL.test(x) ? x : null);
+/** Names that would reach Object.prototype as an object key are never model names. */
+const unsafeKey = (k) => k === "__proto__" || k === "prototype" || k in Object.prototype;
+const modelName = (x) => (typeof x === "string" && MODEL.test(x) && !unsafeKey(x) ? x : null);
 
 /** The five token fields of one usage-shaped object (top-level usage or one iteration). */
 function tokensOf(u) {
@@ -103,7 +112,8 @@ const isZero = (t) => FIELDS.every((f) => t[f] === 0);
  * - The key is `message.id/requestId`, or `message.id` alone; null with no message id (then the
  *   line is counted but never deduplicated).
  * - A non-empty `usage.iterations` list is the source of truth (advisor and fallback calls), each
- *   entry at its own model or the message's. Otherwise the top-level usage.
+ *   entry at its own model or the message's. Otherwise, or when no entry gives anything, the
+ *   top-level usage.
  * - All-zero entries are left out. `at` is the line's time in ms, or null.
  * - Sidechain (subagent) lines are kept: callers that want the main chain filter them.
  */
@@ -136,7 +146,9 @@ export function usageFromLine(line) {
   };
   if (Array.isArray(u.iterations) && u.iterations.length > 0) {
     for (const it of u.iterations) if (obj(it)) push(it, it.model);
-  } else push(u, msgModel);
+  }
+  // No iterations, or none that gave anything: the top-level usage.
+  if (out.length === 0) push(u, msgModel);
   return out.length ? out : null;
 }
 
@@ -204,8 +216,9 @@ export function mergeUsage(total, usage, memory) {
   for (const [model, d] of delta) {
     if (isZero(d)) continue;
     added.push({ key, model, at, ...d });
-    if (total && typeof total === "object") {
-      const t = (total[model] ??= Object.fromEntries(FIELDS.map((f) => [f, 0])));
+    if (total && typeof total === "object" && !unsafeKey(model)) {
+      if (!Object.hasOwn(total, model)) total[model] = Object.fromEntries(FIELDS.map((f) => [f, 0]));
+      const t = total[model];
       for (const f of FIELDS) t[f] += d[f];
     }
   }
@@ -237,28 +250,93 @@ export function eventFromLine(line, sinceMs, memory) {
   return weight > 0 ? { at, weight } : null;
 }
 
-/** Scan the transcripts. Resolves to { shares, files, read, events }; shares is null when there is nothing. */
-export async function scanTranscripts({ root = projectsDir(), nowMs = Date.now(), timeoutMs = 60_000 } = {}) {
+/**
+ * Stream one file line by line with a real line cap: a line past MAX_LINE_CHARS is dropped as it is
+ * read, up to its newline, so no huge string is ever built. Every LINES_PER_CHECK lines it checks
+ * the clock and stops the file once `end` has passed. Always resolves.
+ */
+function readLines(path, onLine, end, clock) {
+  return new Promise((resolve) => {
+    let done = false;
+    let buf = "";
+    let dropping = false;
+    let n = 0;
+    let stream;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const emit = (line) => {
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      try {
+        onLine(line);
+      } catch {}
+    };
+    try {
+      stream = createReadStream(path, { encoding: "utf8", highWaterMark: 64 * 1024 });
+    } catch {
+      finish();
+      return;
+    }
+    stream.on("data", (chunk) => {
+      if (done) return;
+      let start = 0;
+      for (;;) {
+        const i = chunk.indexOf("\n", start);
+        if (i === -1) {
+          if (!dropping) {
+            if (buf.length + chunk.length - start > MAX_LINE_CHARS) {
+              buf = "";
+              dropping = true;
+            } else buf += chunk.slice(start);
+          }
+          return;
+        }
+        if (!dropping && buf.length + i - start <= MAX_LINE_CHARS) emit(buf + chunk.slice(start, i));
+        buf = "";
+        dropping = false;
+        start = i + 1;
+        if (++n % LINES_PER_CHECK === 0 && clock() > end) {
+          stream.destroy();
+          finish();
+          return;
+        }
+      }
+    });
+    stream.on("end", () => {
+      if (!done && !dropping && buf) emit(buf);
+      finish();
+    });
+    stream.on("error", finish);
+    stream.on("close", finish);
+  });
+}
+
+/**
+ * Scan the transcripts. Resolves to { shares, files, read, events }; shares is null when there is
+ * nothing. The time limit is checked between files and inside each file. `clock` is for tests.
+ */
+export async function scanTranscripts({ root = projectsDir(), nowMs = Date.now(), timeoutMs = 60_000, clock = Date.now } = {}) {
   const since = nowMs - LOOKBACK_MS;
-  const end = Date.now() + timeoutMs;
+  const end = clock() + timeoutMs;
   const files = transcriptFiles(root, since);
   const events = [];
   const seen = new Set();
   let read = 0;
   for (const f of files) {
-    if (Date.now() > end) break;
+    if (clock() > end) break;
     read++;
     const memory = usageMemory(seen);
-    await new Promise((resolve) => {
-      const stream = createReadStream(f, { encoding: "utf8" });
-      const rl = createInterface({ input: stream, crlfDelay: Infinity });
-      rl.on("line", (line) => {
+    await readLines(
+      f,
+      (line) => {
         const e = eventFromLine(line, since, memory);
         if (e) events.push(e);
-      });
-      rl.on("close", resolve);
-      stream.on("error", () => resolve());
-    });
+      },
+      end,
+      clock,
+    );
   }
   return { shares: sharesFromEvents(events), files: files.length, read, events: events.length };
 }

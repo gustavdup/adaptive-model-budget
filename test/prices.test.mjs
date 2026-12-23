@@ -5,10 +5,11 @@ import { CACHE_1H, CACHE_5M, DEFAULT_MODEL, NEWEST, PRICES, PRICES_AS_OF, family
 
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} != ${b}`);
 
-test("PRICES_AS_OF is a real date, not in the future of the table's own checks", () => {
+test("PRICES_AS_OF is a real date, not ahead of today in any time zone", () => {
   assert.match(PRICES_AS_OF, /^\d{4}-\d{2}-\d{2}$/);
   const t = Date.parse(`${PRICES_AS_OF}T00:00:00Z`);
-  assert.ok(Number.isFinite(t) && t <= Date.now());
+  // One day of slack: the date may be set in a time zone ahead of UTC.
+  assert.ok(Number.isFinite(t) && t <= Date.now() + 24 * 3_600_000);
 });
 
 test("every key is normalised and every number is zero or more", () => {
@@ -30,6 +31,7 @@ test("normalizeModel drops case, a trailing [...], a date and cloud wrapping", (
   assert.equal(normalizeModel("claude-opus-4-5@20251101"), "claude-opus-4-5");
   assert.equal(normalizeModel("us.anthropic.claude-sonnet-4-5-20250929-v1:0"), "claude-sonnet-4-5");
   assert.equal(normalizeModel("anthropic.claude-opus-5-5"), "claude-opus-5-5");
+  assert.equal(normalizeModel("us-gov.anthropic.claude-opus-5-5"), "claude-opus-5-5");
   assert.equal(normalizeModel("  claude-fable-5-2 "), "claude-fable-5-2");
   assert.equal(normalizeModel(null), "");
   assert.equal(normalizeModel(42), "");
@@ -49,6 +51,9 @@ test("an unknown id of a family gets that family's newest price, flagged", () =>
   assert.equal(priceOf("claude-3-5-sonnet-20241022").defaulted, true);
   assert.equal(priceOf("claude-haiku-6").cache_read, PRICES[NEWEST.haiku].cache_read);
   assert.equal(priceOf("claude-mythos-preview").input, PRICES[NEWEST.mythos].input);
+  // Opus 5.6 and Sonnet 5.6: on the price page, but no source gives their ids. Same price, flagged.
+  assert.deepEqual(priceOf("claude-opus-5-6"), { ...PRICES["claude-opus-5-5"], defaulted: true });
+  assert.deepEqual(priceOf("claude-sonnet-5-6"), { ...PRICES["claude-sonnet-5-5"], defaulted: true });
   assert.equal(familyOf("claude-opus-4-8"), "opus");
   assert.equal(familyOf("gpt-x"), null);
 });

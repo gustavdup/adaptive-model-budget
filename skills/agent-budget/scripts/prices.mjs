@@ -25,7 +25,6 @@ export const PRICES = Object.freeze({
   "claude-mythos-5-1": p(10, 50, 0.25),
   "claude-fable-5": p(10, 50, 1),
   "claude-mythos-5": p(10, 50, 1),
-  "claude-opus-5-6": p(4, 20, 0.2),
   "claude-opus-5-5": p(4, 20, 0.2),
   "claude-opus-5": p(5, 25, 0.5),
   "claude-opus-4-8": p(5, 25, 0.5),
@@ -34,7 +33,6 @@ export const PRICES = Object.freeze({
   "claude-opus-4-5": p(5, 25, 0.5),
   "claude-opus-4-1": p(15, 75, 1.5),
   "claude-opus-4": p(15, 75, 1.5),
-  "claude-sonnet-5-6": p(2, 10, 0.1),
   "claude-sonnet-5-5": p(2, 10, 0.1),
   "claude-sonnet-5": p(2, 10, 0.2),
   "claude-sonnet-4-6": p(3, 15, 0.3),
@@ -44,12 +42,16 @@ export const PRICES = Object.freeze({
   "claude-haiku-4-5": p(1, 5, 0.1),
 });
 
-/** The newest model of each family: the price for an unknown id that names the family. */
+/**
+ * The newest model of each family with a confirmed id: the price for an unknown id that names the
+ * family. The price page also lists Opus 5.6 and Sonnet 5.6 at the 5.5 prices, but no source seen gives
+ * their ids, so they get these prices through the family fallback, flagged.
+ */
 export const NEWEST = Object.freeze({
   fable: "claude-fable-5-2",
   mythos: "claude-mythos-5-2",
-  opus: "claude-opus-5-6",
-  sonnet: "claude-sonnet-5-6",
+  opus: "claude-opus-5-5",
+  sonnet: "claude-sonnet-5-5",
   haiku: "claude-haiku-5-5",
 });
 
@@ -60,14 +62,14 @@ const FAMILIES = ["fable", "mythos", "opus", "sonnet", "haiku"];
 
 /**
  * Lower case, no trailing "[...]" (such as "[1m]") and no trailing date ("-20251001" or "@20251101").
- * Also drops a cloud prefix ("us.anthropic.", "anthropic.") and a Bedrock version ("-v1:0"), so the
+ * Also drops a cloud prefix ("us.anthropic.", "us-gov.anthropic.", "anthropic.") and a Bedrock version ("-v1:0"), so the
  * same model always gets the same key. Not a string: "".
  */
 export function normalizeModel(id) {
   if (typeof id !== "string") return "";
   let m = id.trim().toLowerCase().slice(0, 200);
   m = m.replace(/\[[^\]]*\]$/, "");
-  m = m.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "");
+  m = m.replace(/^(?:[a-z-]{2,10}\.)?anthropic\./, "");
   m = m.replace(/-v\d+(?::\d+)?$/, "");
   m = m.replace(/[-@]\d{8}$/, "");
   return m;
