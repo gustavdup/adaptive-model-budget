@@ -539,9 +539,10 @@ test("check and every refresh form build their printed line with the modules (CL
   // pause sentence needs W1.1's core and W1.6's pause.mjs: that check moves to W2.1.
   const scripts = tmp();
   for (const f of readdirSync(SCRIPTS)) if (f.endsWith(".mjs")) copyFileSync(join(SCRIPTS, f), join(scripts, f));
+  const stub = 'import * as __fs from "node:fs"; import * as __path from "node:path";\nexport const onHook = (ctx) => { __fs.appendFileSync(__path.join(ctx.dir, "onhook.txt"), "x\\n"); return { extra: { pause: { flagged: true, used: 96, wake: "14:07", answer: "yes", deniedAny: false, resumeDue: false } } }; };\n';
   const pauseSrc = readFileSync(join(scripts, "pause.mjs"), "utf8").replace(
-    /export const onHook = [^\n]*/,
-    'import { appendFileSync } from "node:fs"; import { join as j } from "node:path";\nexport const onHook = (ctx) => { appendFileSync(j(ctx.dir, "onhook.txt"), "x\\n"); return { extra: { pause: { flagged: true, used: 96, wake: "14:07", answer: "yes", deniedAny: false, resumeDue: false } } }; };',
+    /export (?:const onHook = [^\n]*|function onHook\()/,
+    (m) => stub + (m.startsWith("export function") ? "function realOnHook(" : ""),
   );
   writeFileSync(join(scripts, "pause.mjs"), pauseSrc);
   const calls = (dir) => (existsSync(join(dir, "onhook.txt")) ? readFileSync(join(dir, "onhook.txt"), "utf8").split("\n").filter(Boolean).length : 0);
