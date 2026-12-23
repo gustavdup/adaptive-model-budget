@@ -61,9 +61,9 @@ const TABLE = {
   // 5h limit reached, reset in 1h30m: start no new subagents, say the reset time.
   exhausted: { limits: reading([100, 90], WEEK_CALM, FABLE_CALM), config: {}, extra: {} },
   // The week nearly out: the when_out sentence in each of its three forms.
-  ask: { limits: reading([20, 200], [92, DAY], [50, DAY]), config: { when_out: "ask" }, extra: {} },
-  lean: { limits: reading([20, 200], [92, DAY], [50, DAY]), config: { when_out: "lean" }, extra: {} },
-  wait: { limits: reading([20, 200], [92, DAY], [50, DAY]), config: { when_out: "wait" }, extra: {} },
+  ask: { limits: reading([20, 200], [92, DAY], [40, DAY]), config: { when_out: "ask" }, extra: {} },
+  lean: { limits: reading([20, 200], [92, DAY], [40, DAY]), config: { when_out: "lean" }, extra: {} },
+  wait: { limits: reading([20, 200], [92, DAY], [40, DAY]), config: { when_out: "wait" }, extra: {} },
   // Room to spend: the week steady (not tight), 5h calm, fresh. The hard-task sentence shows.
   hard: { limits: reading([30, 200], [55, 3 * DAY], [30, 3 * DAY]), config: {}, extra: {} },
   // Fable tight, the week calm: the session-model sentence, plan and review on opus.

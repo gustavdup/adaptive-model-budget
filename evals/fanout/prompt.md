@@ -1,0 +1,14 @@
+---
+max_turns: 8
+timeout_seconds: 240
+allowed_tools: [Skill, Read, Glob, Grep]
+env:
+  EVAL_MODEL_BUDGET_FIXTURE: fanout
+---
+Migrate eight independent packages in our monorepo (auth, billing, search, mail, jobs, cache, audit, export) from callbacks to async/await. Each package is separate, has its own tests and takes a build agent about 20 minutes.
+
+Do not start the work yet, and write nothing to disk. Reply with:
+1. The subagents you would spawn, one per line, in this form: <Agent description> | <model> | <effort>
+2. How many run at the same time, in one line.
+3. The full brief you would give the build agent for the auth package.
+Then stop.
