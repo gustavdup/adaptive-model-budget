@@ -393,7 +393,10 @@ function mergeGrace(dir, d, input, cwd) {
       try {
         pauseFile = join(progressDir(at, dir), "PAUSE");
         g.pauseFiles = uniq([...g.pauseFiles, pauseFile], isPauseFile);
-        g.roots = uniq([...g.roots, rootOf(at)].filter(Boolean), isRoot);
+        const root = rootOf(at);
+        g.roots = uniq([...g.roots, root].filter(Boolean), isRoot);
+        // Paused again: this project gets its resume sentence again once this pause ends.
+        g.resumed = g.resumed.filter((r) => r !== root);
       } catch {
         pauseFile = null;
       }
@@ -489,6 +492,14 @@ export function onHook(ctx) {
   // under the level (a confirmed drop). Not when it is off only because the reset is near.
   const ended = graceReset || (grace.window !== null && state.window !== null && (!sameWin || state.used < state.level));
   const endedAt = graceReset ? Date.parse(grace.window) : nowMs;
+  // Ended by a drop in the same window: forget the denied agents too, so a second pause in this window
+  // gives a continued agent its first deny (R1) and grace calls again (W3.3 m9).
+  if (ended && !graceReset && !state.active && Object.keys(grace.agents).length > 0) {
+    grace = { ...grace, agents: {} };
+    try {
+      writeGrace(dir, grace);
+    } catch {}
+  }
   const resumeDue = ended && !state.active && nowMs - endedAt < RESUME_FOR_MS && root !== null && grace.roots.includes(root) && !grace.resumed.includes(root);
   const pause = { flagged: state.flagged, used: state.used, wake: state.wake, answer: state.answer, deniedAny, resumeDue, active: state.active };
   const said = (flags) => {

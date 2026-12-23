@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { holdDrops, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { holdDrops, parseLimits, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { writeAtomic } from "../skills/agent-budget/scripts/files.mjs";
 import {
   GRACE_CALLS, GRACE_MS, MAX_AGENTS, MAX_LIST, MAX_PATH, PAUSE_CHANNEL, clearPauseFiles, fitGrace, R1, R2, START_NOTE, agentStart, gateDecision, gateRun, onHook, onRefresh, parseGrace, parsePause, pauseCommand, pauseState,
@@ -663,4 +663,34 @@ test("twelve subagents at the gate together: every grace entry is kept (grace.lo
   const g = JSON.parse(readFileSync(join(dir, "grace.json"), "utf8"));
   assert.equal(Object.keys(g.agents).length, 12);
   assert.equal(existsSync(join(dir, "grace.lock")), false, "the lock is released");
+});
+
+test("a second pause in the same 5h window: a continued agent gets R1 again, and the resume sentence comes again (W3.3 m9)", () => {
+  const dir = realpathSync(tempDir());
+  const repo = realpathSync(tempDir());
+  mkdirSync(join(repo, ".git"));
+  const T = Date.parse("2026-12-23T10:00:00Z");
+  const W = "2026-12-23T13:00:00Z";
+  const cfg = cfgOf({ limit_auto_pause: "on" });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ limit_auto_pause: "on" }));
+  const lim = (used, t) => ({ version: 1, fetched_at: new Date(t).toISOString(), five_hour: { used, resets_at: W }, seven_day: { used: 30, resets_at: "2026-12-27T00:00:00Z" }, fable: null, last_error: null });
+  const set = (used, t, flagged) => {
+    writeFileSync(join(dir, "limits.json"), JSON.stringify(lim(used, t)));
+    writeFileSync(join(dir, "pause.json"), JSON.stringify({ v: 1, window: W, highReads: flagged ? 2 : 0, flagged, answer: null }));
+  };
+  const reason = (out) => (out ? JSON.parse(out).hookSpecificOutput.permissionDecisionReason : "");
+  set(96, T, true);
+  assert.match(reason(gateRun(dir, { agent_id: "a1", cwd: repo }, { nowMs: T })), /PAUSED next/);
+  for (let i = 1; i <= 7; i++) gateRun(dir, { agent_id: "a1", cwd: repo }, { nowMs: T + i * 1000 });
+  // A confirmed drop under the level in the same window: the pause ends, the resume sentence is said.
+  let t = T + 20 * MIN;
+  set(60, t, false);
+  const h = onHook({ ...ctxOf(dir), cfg, limits: parseLimits(lim(60, t)), nowMs: t, cwd: repo });
+  assert.equal(h.extra.pause.resumeDue, true);
+  h.said({ resume: true });
+  // The level again in the same window: a1 starts over with R1, not "Stop now".
+  t = T + 60 * MIN;
+  set(97, t, true);
+  assert.match(reason(gateRun(dir, { agent_id: "a1", cwd: repo }, { nowMs: t })), /PAUSED next/);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "grace.json"), "utf8")).resumed, [], "the project is due a resume sentence again");
 });
