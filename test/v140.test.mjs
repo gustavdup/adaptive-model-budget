@@ -5,12 +5,12 @@
 // Temp folders only; every child process runs under safeEnv. main() is never called in-process.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOOK_COMMANDS, MODULES, SAFE_FALLBACK, STAMP_EVENTS, applySettings, makeCtx, runHook, selfHashOf, showText, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
-import { buildBudget, fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { HOOK_COMMANDS, MODULES, SAFE_FALLBACK, STAMP_EVENTS, applySettings, makeCtx, runHook, selfHashOf, showText, stripInput, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
+import { VERSION, buildBudget, fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
 import { safeEnv, tempDir } from "./safe-env.mjs";
 
@@ -30,6 +30,8 @@ function freshDir() {
   writeFileSync(join(dir, "limits.json"), JSON.stringify(fresh()));
   return dir;
 }
+/** showText in process never asks the real launchd or cron. */
+const noJob = () => "off";
 const noSpawn = () => assert.fail("no background refresh with a fresh reading");
 
 // ---------- fail open ----------
@@ -100,7 +102,7 @@ test("every hook command stamps seen.json, at most once per 10 minutes, with the
   const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
   assert.deepEqual(Object.keys(seen).sort(), [...HOOK_COMMANDS].sort());
   for (const cmd of HOOK_COMMANDS) {
-    assert.equal(seen[cmd].v, "1.4.0");
+    assert.equal(seen[cmd].v, VERSION);
     assert.equal(realpathSync(seen[cmd].dir), realpathSync(SCRIPTS));
   }
   const at = seen.hook.at;
@@ -385,7 +387,7 @@ test("show lists the new settings and the pause and cost modules' lines", () => 
     pause: { showLines: () => ["Pause: not active.", 7] },
     costs: { showLines: () => ["Cost per agent kind: none measured yet."] },
   };
-  const text = showText(dir, NOW, { mods });
+  const text = showText(dir, NOW, { mods, jobState: noJob });
   assert.match(text, /^Parallel agents: at most 4 at once \(fanout\), shared by every Claude Code session on this machine\.$/m);
   assert.match(text, /^Pause near the 5h limit: on at 92 % \(limit_auto_pause_at 85, raised to thresholds\.out\)/m);
   assert.match(text, /^Session records: on /m);
@@ -396,9 +398,9 @@ test("show lists the new settings and the pause and cost modules' lines", () => 
 
 test("show works with the real stubs and with throwing or async showLines", () => {
   const dir = freshDir();
-  assert.match(showText(dir, NOW), /^Pause near the 5h limit: ask at 95 % \(ask:/m);
+  assert.match(showText(dir, NOW, { jobState: noJob }), /^Pause near the 5h limit: ask at 95 % \(ask:/m);
   const mods = { ...MODULES, pause: { showLines: () => { throw new Error("x"); } }, costs: { showLines: async () => ["late"] } };
-  const text = showText(dir, NOW, { mods });
+  const text = showText(dir, NOW, { mods, jobState: noJob });
   assert.doesNotMatch(text, /late|Error/);
 });
 
@@ -406,4 +408,101 @@ test("the background refresh is spawned hidden on Windows", () => {
   const src = readFileSync(BUDGET, "utf8");
   const spawnCall = /function defaultSpawn\(\) \{[\s\S]*?\n\}/.exec(src)[0];
   assert.match(spawnCall, /windowsHide: true/);
+});
+
+test("show says only the setting for limit_auto_pause=off, with no level", () => {
+  const dir = freshDir();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ limit_auto_pause: "off" })));
+  const text = showText(dir, NOW, { jobState: noJob });
+  assert.match(text, /^Pause near the 5h limit: off \(ask:/m);
+  assert.doesNotMatch(text, /off at \d+ %/);
+});
+
+// ---------- review fixes (R1.2) ----------
+
+test("an async module failure after an async gap still exits 0, silent, for every hook command", () => {
+  // A copy of the scripts with records.onHook async and rejecting late, and costs.onAgentCall slow.
+  const scripts = tmp();
+  for (const f of readdirSync(SCRIPTS)) if (f.endsWith(".mjs")) copyFileSync(join(SCRIPTS, f), join(scripts, f));
+  const rec = readFileSync(join(scripts, "records.mjs"), "utf8").replace(
+    /export const onHook = [^\n]*/,
+    'export const onHook = async (ctx) => { await new Promise((r) => setTimeout(r, 30)); throw new Error("boom-async"); };\nsetTimeout(() => { throw new Error("boom-timer"); }, 40);',
+  );
+  writeFileSync(join(scripts, "records.mjs"), rec);
+  const costs = readFileSync(join(scripts, "costs.mjs"), "utf8").replace(/export const onAgentCall = [^\n]*/, "export const onAgentCall = async (ctx) => { await new Promise((r) => setTimeout(r, 100)); };");
+  writeFileSync(join(scripts, "costs.mjs"), costs);
+  const dir = freshDir();
+  for (const cmd of HOOK_COMMANDS) {
+    for (const script of ["budget.mjs", "hook-entry.mjs"]) {
+      const r = run(join(scripts, script), dir, [cmd], JSON.stringify(INPUT));
+      assert.equal(r.status, 0, `${script} ${cmd}: ${r.stderr}`);
+      assert.equal(r.stderr, "", `${script} ${cmd}`);
+      if (cmd === "hook") assert.match(r.stdout, /^Budget: [^\n]*\n$/, `${script} ${cmd}`);
+    }
+  }
+});
+
+test("agent-hook gives its line before costs.onAgentCall settles, and waits for it only so long", async () => {
+  const dir = freshDir();
+  // An old care key and the 5h nearly out, so the agent hook has news to say.
+  writeFileSync(join(dir, "limits.json"), JSON.stringify({ ...fresh(), five_hour: { used: 92, resets_at: iso(NOW + 200 * 60_000) } }));
+  const log = [];
+  const mods = fakeMods(log);
+  mods.costs.onAgentCall = () => new Promise(() => {}); // never settles
+  const outs = [];
+  const t0 = Date.now();
+  const out = await runHook("agent-hook", dir, { input: INPUT, nowMs: NOW, mods, spawnRefresh: () => {}, onOut: (o) => outs.push([o, Date.now() - t0]), agentCallWaitMs: 100 });
+  assert.equal(outs.length, 1);
+  assert.equal(outs[0][0], out);
+  assert.match(out, /Budget update:/);
+  assert.ok(outs[0][1] < 100, "the line came before the wait");
+  assert.ok(Date.now() - t0 < 1000, "the wait is bounded");
+});
+
+test("without a usable hook input, others counts every session, this one included (the safe side)", async () => {
+  for (const input of [null, {}, { session_id: 7 }]) {
+    const log = [];
+    await runHook("hook", freshDir(), { input, nowMs: NOW, mods: fakeMods(log), spawnRefresh: noSpawn });
+    const views = log.filter(([n]) => n === "othersView").map(([, h]) => h);
+    assert.ok(views.length > 0);
+    assert.ok(views.every((h) => h === null), JSON.stringify(input));
+  }
+});
+
+test("stripInput drops prompt text, agent prompts and reports, keeps ids, status and the description", () => {
+  const raw = { session_id: "s", cwd: "/x", prompt: "P", last_assistant_message: "L", tool_input: { description: "[build] d", prompt: "TP", model: "opus" }, tool_response: { status: "completed", agentId: "a", content: [{ text: "C" }], prompt: "RP", usage: { input_tokens: 1 } } };
+  const s = stripInput(raw);
+  assert.deepEqual(s, { session_id: "s", cwd: "/x", tool_input: { description: "[build] d", model: "opus" }, tool_response: { status: "completed", agentId: "a", usage: { input_tokens: 1 } } });
+  assert.equal(raw.prompt, "P", "the original is not changed");
+  for (const bad of [null, [1], "x", 5]) assert.equal(stripInput(bad), null);
+  assert.deepEqual(stripInput({ tool_input: "x" }), { tool_input: "x" });
+});
+
+test("the hook CLI strips the prompt before any module sees it", () => {
+  // Through the real CLI: a marker in the prompt never reaches a file in the config folder.
+  const dir = freshDir();
+  for (const cmd of HOOK_COMMANDS) run(BUDGET, dir, [cmd], JSON.stringify({ ...INPUT, prompt: "MARKER-PROMPT-77", tool_response: { status: "completed", content: "MARKER-PROMPT-77" } }));
+  for (const f of readdirSync(dir)) if (f.endsWith(".json") || f.endsWith(".log")) assert.doesNotMatch(readFileSync(join(dir, f), "utf8"), /MARKER-PROMPT-77/, f);
+});
+
+test("stdin that never ends: hook commands still finish in time and exit 0", async () => {
+  const dir = freshDir();
+  for (const cmd of ["hook", "agent-start"]) {
+    const child = spawn(process.execPath, [ENTRY, cmd], { env: safeEnv(dir), cwd: tmp(), stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.write('{"session_id":"s"'); // never ended
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    const t0 = Date.now();
+    const code = await new Promise((res) => {
+      const kill = setTimeout(() => child.kill(), 4000);
+      child.on("exit", (c) => (clearTimeout(kill), res(c)));
+    });
+    assert.equal(code, 0, cmd);
+    assert.ok(Date.now() - t0 < 3000, `${cmd} took ${Date.now() - t0} ms`);
+    assert.equal(err, "", cmd);
+    if (cmd === "hook") assert.match(out, /^Budget: 5h 40% open/);
+    child.stdin.destroy();
+  }
 });

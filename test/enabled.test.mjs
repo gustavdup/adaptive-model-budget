@@ -115,14 +115,14 @@ test("show still works with the budget off and says so", () => {
   const dir = tmp();
   switchOff(dir);
   writeAtomic(join(dir, "limits.json"), limitsAt(NOW));
-  const text = showText(dir, NOW);
+  const text = showText(dir, NOW, { jobState: () => "off" });
   const lines = text.split("\n");
   assert.equal(lines[0], OFF_LINE);
   assert.ok(lines.slice(0, 4).includes("Model budget: off (config set enabled=on turns it on)."));
   assert.doesNotMatch(text, /^Now: /m);
   assert.match(text, /Weekly and Fable pace follow a straight line/);
   assert.match(text, /^ {2}mode/m);
-  assert.doesNotMatch(showText(tmp(), NOW), /Model budget: off/);
+  assert.doesNotMatch(showText(tmp(), NOW, { jobState: () => "off" }), /Model budget: off/);
 });
 
 // ---------- the CLI ----------
