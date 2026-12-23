@@ -262,6 +262,85 @@ test("the spread of past weeks raises the bar for a heavy day", () => {
   assert.equal(dayCheck(historyWith(varied, today(22)), MON14, UTC).kind, "heavy");
 });
 
+// ---------- a confirmed drop (no rescaling) ----------
+
+const sumOf = (a) => Math.round(a.reduce((s, x) => s + x, 0) * 100) / 100;
+const readAt = (h, at, used, reset = NEXT) => recordReading(h, { at: iso(at), used, resets_at: iso(reset) }, UTC);
+/** Two good weeks and this week up to Monday 06:00, read every hour at 40 %. */
+function steadyAt40() {
+  let h = historyWith([workWeek(), workWeek()], { reset: iso(NEXT), v: new Array(BLOCKS).fill(0), c: new Array(BLOCKS).fill(1) });
+  h.last = { at: iso(Date.parse("2026-11-23T06:00:00Z")), used: 40, resets_at: iso(NEXT) };
+  return h;
+}
+
+test("a confirmed drop restarts the count and rescales nothing", () => {
+  const before = steadyAt40();
+  const at = Date.parse("2026-11-23T06:00:00Z");
+  let h = readAt(before, at + H, 20); // held
+  assert.equal(h.last.held, 20);
+  assert.equal(h.current.dropped, undefined, "a held drop is not yet a drop");
+  h = readAt(h, at + 2 * H, 21); // confirms: 1 point since the held 20
+  assert.equal(h.last.used, 21);
+  assert.equal(h.last.held, undefined);
+  assert.equal(h.current.dropped, true);
+  assert.deepEqual(h.weeks, before.weeks, "older weeks keep their values");
+  assert.equal(sumOf(h.current.v), 1, "this week keeps what it had and adds the rise from the held value");
+});
+
+test("a big drop (a bigger plan) and a wipe to 0 are both plain restarts", () => {
+  const at = Date.parse("2026-11-23T06:00:00Z");
+  for (const low of [10, 0]) {
+    let h = readAt(steadyAt40(), at + H, low);
+    h = readAt(h, at + 2 * H, low);
+    assert.equal(h.current.dropped, true, `drop to ${low}`);
+    assert.deepEqual(h.weeks.map((w) => sumOf(w.v)), [30, 30], `drop to ${low}: weeks unscaled`);
+  }
+});
+
+test("an odd low answer, a wobble or an early reset does not mark the week dropped", () => {
+  const at = Date.parse("2026-11-23T06:00:00Z");
+  let odd = readAt(steadyAt40(), at + H, 12);
+  odd = readAt(odd, at + 2 * H, 41); // nearer 40: the 12 was odd
+  assert.equal(odd.current.dropped, undefined);
+  const wobble = readAt(steadyAt40(), at + H, 38);
+  assert.equal(wobble.current.dropped, undefined);
+  let early = readAt(steadyAt40(), at + H, 1, NEXT - 2 * D);
+  early = readAt(early, at + 2 * H, 2, NEXT - 2 * D);
+  assert.equal(early.current.reset, iso(NEXT - 2 * D), "a new week");
+  assert.equal(early.current.dropped, undefined);
+});
+
+test("after a confirmed drop, the day check gives nothing for the rest of the week", () => {
+  const at = Date.parse("2026-11-23T06:00:00Z");
+  let h = readAt(steadyAt40(), at + H, 20);
+  h = readAt(h, at + 2 * H, 20);
+  // Pile enough on today that it would read heavy without the drop.
+  h.current.v[1 * 6 + 2] = 6;
+  h.current.v[1 * 6 + 3] = 6;
+  assert.equal(dayCheck({ ...h, current: { ...h.current, dropped: undefined } }, MON14, UTC).kind, "heavy");
+  assert.equal(dayCheck(h, MON14, UTC), null);
+  assert.equal(dayCheck(h, NEXT - H, UTC), null, "still none on the last day of the week");
+  // It survives a round trip through the file, and later same-week readings keep it.
+  h = parseHistory(JSON.parse(JSON.stringify(h)));
+  assert.equal(h.current.dropped, true);
+  h = readAt(h, at + 5 * H, 22);
+  assert.equal(h.current.dropped, true);
+  // The next week starts clean, and the day check comes back with it.
+  h = readAt(h, NEXT + 2 * D + 10 * H, 6, NEXT + WEEK_MS);
+  assert.equal(h.current.dropped, undefined);
+  assert.equal(h.weeks[0].dropped, undefined, "closed weeks keep only v and c");
+  h = readAt(h, NEXT + 2 * D + 11 * H, 7, NEXT + WEEK_MS); // a fully seen hour today
+  assert.notEqual(dayCheck(h, NEXT + 2 * D + 11 * H, UTC), null);
+});
+
+test("dropped is written only when set, and only true is read back", () => {
+  const plain = recordReading(null, { at: iso(RESET + D), used: 20, resets_at: iso(NEXT) }, UTC);
+  assert.ok(!JSON.stringify(plain).includes("dropped"));
+  const raw = (dropped) => ({ ...emptyHistory(), current: { reset: iso(NEXT), v: new Array(BLOCKS).fill(0), c: new Array(BLOCKS).fill(0), dropped } });
+  assert.equal(parseHistory(raw(true)).current.dropped, true);
+  for (const bad of ["yes", 1, false, null]) assert.equal(parseHistory(raw(bad)).current.dropped, undefined, String(bad));
+});
+
 test("the Budget line names a heavy day and uses the readings pattern", () => {
   const h = historyWith([workWeek(), workWeek(), workWeek()], today(12));
   const limits = { version: 1, fetched_at: iso(MON14), five_hour: { used: 10, resets_at: iso(MON14 + 2 * H) }, seven_day: { used: 55, resets_at: iso(NEXT) }, fable: { used: 10, resets_at: iso(NEXT) }, last_error: null };
