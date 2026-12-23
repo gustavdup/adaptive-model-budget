@@ -27,7 +27,7 @@ Modes: `open`, `steady`, `tight`, `out`, `exhausted`, or `all` for every mode. R
 
 | Setting | Values | Default | What it does |
 |---|---|---|---|
-| `enabled` | `on`, `off` | `on` | Off switches the whole budget off. No line, no usage checks. |
+| `enabled` | `on`, `off` | `on` | Off switches the whole budget off. No line, no usage checks, not even from the background job. |
 | `thresholds.steady`, `.tight`, `.out` | whole numbers 1 to 99, rising | 50, 75, 90 | The % used where each mode starts. |
 | `<mode>.<role>` | `fable`, `opus`, `sonnet`, `haiku` (`final_check` can also be `none`) | See the README table | The model for a role in a mode. |
 | `effort.<mode>.<role>` | `low`, `medium`, `high`, `xhigh`, `max` | See the README table | The effort for that role's subagents. |
@@ -214,8 +214,8 @@ config set limit_auto_pause_at=90
 `on` pauses them without asking. `off` never pauses. `limit_auto_pause_at` moves the level (80 to 99, default 95). `limit_auto_pause=ask` goes back to the default.
 
 - **The level** is the higher of `limit_auto_pause_at` and the `out` threshold. With the default `out` of 90, `limit_auto_pause_at=85` still starts at 90.
-- **One odd reading never pauses anything.** It needs two readings at the level (or one close to the last). No pause starts within 20 minutes of the reset: the wait is short then anyway.
-- **What a pause does.** A hook on tool calls refuses tool calls inside subagents, with a reason that tells the agent to write its checkpoint. The agent then has 6 more calls or 3 minutes, whichever ends first, to save and report. Your main session is never paused.
+- **One odd reading never pauses anything.** It needs two readings at the level (or one, when the reading before it was within 10 points of the level). No pause starts within 20 minutes of the reset: the wait is short then anyway.
+- **What a pause does.** A hook (the gate) refuses a subagent's next command or file change (the Bash, Edit, Write, MultiEdit and NotebookEdit tools), with a reason that tells the agent to write its checkpoint. The agent then has 6 more such calls or 3 minutes, whichever ends first, to save and report. Reads and searches are not refused, so an agent that only reads runs on until it is done. Your main session is never paused.
 - **Your answer counts for this 5-hour window.** A no wins even with `limit_auto_pause=on`. No answer in your next message counts as no.
 
 Claude runs the answer for you, as one of these:
@@ -228,6 +228,8 @@ pause off
 `pause on` is refused while `limit_auto_pause=off`, and both are refused with no current 5-hour reading or with the budget off. If one says a usage check is running, run it once more.
 
 After the reset, the line says `5h limit has reset: resume the paused agents from their progress files.` Claude then starts a fresh agent for each unfinished checkpoint, and it goes on from its last step.
+
+A new session waits before it takes over another session's checkpoints: until that session is gone and the files have been still for 2 hours. Tell Claude to resume them if you do not want to wait.
 
 ### Keep session records
 
@@ -244,7 +246,7 @@ records status
 - **What `records init` makes.** `.session/` at the project root, with `RESUME.md`, `session-state.md` and `decisions.md`. Files that exist are never overwritten. In a git repo `.session/` goes into `.git/info/exclude`. It never touches `.gitignore`.
 - **Only registered projects are read.** Record files tracked by git (for example ones a cloned repo ships) are never read back to Claude.
 - **The nudge.** About 10 points before Claude Code compacts, the line says for example `Context 68%: update the session record now.` Claude then updates the files.
-- **Around a compaction.** Before it, the plugin adds a line to `session-state.md` and tells Claude what the summary must keep. After it, Claude gets back a short part of the records, at most about 1,800 characters, and a pointer to the full files.
+- **Around a compaction.** Before it, the plugin adds a line to `session-state.md` and tells Claude what the summary must keep. After it, Claude gets back a short part of the records, at most about 8,000 characters, and a pointer to the full files.
 - **What it reads.** To know how full the context is, the hook reads token counts from the last 256 KB of the current session's transcript.
 
 ### Check that it works
@@ -253,7 +255,7 @@ records status
 /model-budget:budget-doctor
 ```
 
-It runs `doctor`: one line per check (Node, the `claude` command, when each hook last ran, the versions, the job, the last reading and failed checks, locks, file modes, your settings, the pause, records, cost data, the price table and other sessions). Each line says `ok`, `warn` or `fail`, with a fix. `doctor` is read-only: no network, and it changes no file.
+It runs `doctor`: one line per check (Node, the platform, the `claude` command, when each hook last ran, the versions, the job, the last reading and failed checks, locks, file modes, your settings, the pause, records, cost data, the price table and other sessions). Each line says `ok`, `warn` or `fail`, with a fix. `doctor` is read-only: no network, and it changes no file.
 
 For a live check too:
 
@@ -288,7 +290,7 @@ Two things your words cannot change. A limit that is reached is reached: Claude 
 
 ## Read the line
 
-The line comes with every prompt. Claude reads it, and so can you with `/model-budget:budget`.
+The line comes with every prompt. Claude reads it. `/model-budget:budget` shows it too, without the sentences that belong to one session (`Parallel agents`, other sessions, pause, resume and context).
 
 ```
 Budget: 5h 62% tight (on pace for 117%, resets in 2h20m) · week 85% open (enough left, resets in 1h) · Fable 40% open. Plan fable medium, build opus medium, review fable medium, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first. No new parallel fan-outs.
@@ -318,7 +320,7 @@ This is a real line. Here the 5-hour limit is being used fast, so effort is one 
 ## When something looks wrong
 
 - **Start with `/model-budget:budget-doctor`.** It says what is wrong, with a fix for each problem. See "Check that it works".
-- **The hooks never run, or report an error on every prompt:** `node` is not on the PATH that Claude Code starts with. See [Troubleshooting](README.md#troubleshooting).
+- **The hooks never run, or report an error on every prompt:** `node` is not on the PATH that Claude Code starts with. Then there is no line and the pause does nothing. See [Troubleshooting](README.md#troubleshooting).
 - **The line says `Fallback` for a long time:** the usage check is failing. Run `/model-budget:budget` and read "Last check failed". See [Troubleshooting](README.md#troubleshooting).
 - **Claude told you about a bad setting:** the value fell back to its default. `/model-budget:budget` says which one. The next `config set` or `config init` fixes the file.
 - **Two Budget lines, or no Fable limit:** both are in [Troubleshooting](README.md#troubleshooting).
