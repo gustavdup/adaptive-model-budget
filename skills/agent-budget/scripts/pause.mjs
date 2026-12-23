@@ -7,7 +7,7 @@
 // costs at most one more grace call or one repeated resume sentence.
 //
 // The gate's slow path lives here (gateRun), so tests can drive it. gate.mjs is a thin entry.
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { NEAR_RESET_MIN, VERSION, pauseLevel, parseLimits, resolveConfig, sameReset } from "./core.mjs";
 import { projectRoot, projectSlug, progressDir, readJson, renameRetry, shortHash, stampSeen, writeAtomic } from "./files.mjs";
@@ -23,21 +23,27 @@ export const GRACE_CALLS = 6;
 export const GRACE_MS = 3 * 60_000;
 /** A reading at the level flags the window at once when the last one was within this many points of it. */
 export const NEAR_LEVEL = 10;
-/** The resume sentence is due only this long after the reset (one 5h window). */
-export const RESUME_FOR_MS = 5 * 3_600_000;
+/**
+ * The resume sentence stays due this long after the pause ended, so an overnight pause still resumes.
+ * `resumed` stops repeats; the next window's first deny or `pause off` replaces the roots.
+ */
+export const RESUME_FOR_MS = 7 * 24 * 3_600_000;
+/** A 5h reset can never be further off than this: a pause with a reset further away is not trusted. */
+export const MAX_RESET_AHEAD_MS = 6 * 3_600_000;
 /** The gate starts a background refresh when the reading is older than this and 5h is tight or worse. */
 export const GATE_REFRESH_MS = 5 * 60_000;
 /** refresh.lock rules, the same as budget.mjs: stale after 60 s. `pause on|off` waits up to 2 s for it. */
 const LOCK_STALE_MS = 60_000;
-const LOCK_WAIT_MS = 2_000;
-const MAX_AGENTS = 100;
-const MAX_LIST = 50;
-const MAX_PATH = 4096;
+const LOCK_WAIT_MS = 10_000;
+/** Caps that keep grace.json (written compact) well under the 16 KB read cap. */
+export const MAX_AGENTS = 60;
+export const MAX_LIST = 10;
+export const MAX_PATH = 1024;
 
 export const START_NOTE = "Budget pause is on: if a tool call is denied for the budget, or a PAUSE file is in your checkpoint folder, write your checkpoint and stop.";
 export const R1 = (used) => `Budget pause: the 5h limit is at ${used}%. Write "PAUSED next: <step>" to your progress file now. If you work in your own worktree or branch, commit your work. Then stop and report. You have at most ${GRACE_CALLS} more tool calls.`;
 export const R2 = (used) => `Budget pause: the 5h limit is at ${used}%. Stop now and give your short report.`;
-const PAUSE_TEXT = (wake) => `Budget pause until ${wake ?? "the 5h reset"}. Write "PAUSED next: <step>" to your progress file, commit if you work in your own worktree or branch, then stop and report.\n`;
+const PAUSE_TEXT = (wake) => `${PAUSE_HEAD}${wake ?? "the 5h reset"}. Write "PAUSED next: <step>" to your progress file, commit if you work in your own worktree or branch, then stop and report.\n`;
 
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const isIso = (v) => typeof v === "string" && v.length <= 64 && !Number.isNaN(Date.parse(v));
@@ -73,8 +79,12 @@ export function pauseWindows(prevPause, reading, cfg, prevReading = null) {
   if (!five) return prev; // nothing known about the 5h window: keep what we had
   const same = prev.window !== null && sameReset(prev.window, five.resets_at);
   const base = same ? { ...prev, window: five.resets_at } : emptyPause(five.resets_at);
+  // A reading whose 5h drop is on hold (holdDrops) still shows the last, higher %: it is not a new
+  // high reading. Nothing counts, nothing is flagged; a flag set before stays (the safe side).
+  if (typeof reading.held?.five_hour === "number") return base;
   const level = pauseLevel(cfg);
-  if (five.used < level) return { ...base, highReads: 0 };
+  // Under the level: the count and the flag start again, so one odd high reading later cannot pause.
+  if (five.used < level) return { ...base, highReads: 0, flagged: false };
   const highReads = base.highReads + 1;
   const last = prevReading?.five_hour;
   const nearBefore = Boolean(last) && sameReset(last.resets_at, five.resets_at) && last.used >= level - NEAR_LEVEL;
@@ -108,7 +118,7 @@ export function wakeTime(resetMs, tz) {
  * window, resetMs, mode }.
  * - flagged: the two-reading rule flagged this window and the reading is still at or over the level.
  * - approved: `on` (unless the user said no for this window) or a stored yes. Never with `off`.
- * - active: flagged, approved, the reset more than NEAR_RESET_MIN away, the budget on.
+ * - active: flagged, approved, the reset more than NEAR_RESET_MIN away (and at most 6 hours), the budget on.
  * A window past its reset counts as 0 % and is never active.
  */
 export function pauseState(pause, limits, cfg, nowMs) {
@@ -125,7 +135,8 @@ export function pauseState(pause, limits, cfg, nowMs) {
   const flagged = same && p.flagged && five.used >= level;
   const approved = mode !== "off" && (answer === "yes" || (mode === "on" && answer !== "no"));
   const near = resetMs - nowMs <= NEAR_RESET_MIN * 60_000;
-  const active = cfg?.enabled !== "off" && flagged && approved && !near;
+  const far = resetMs - nowMs > MAX_RESET_AHEAD_MS;
+  const active = cfg?.enabled !== "off" && flagged && approved && !near && !far;
   return { ...out, flagged, used: five.used, wake: wakeTime(resetMs), answer, active, approved, near, window: five.resets_at, resetMs };
 }
 
@@ -165,14 +176,60 @@ export function parseGrace(raw) {
   };
 }
 
-/** Remove PAUSE files (only real ones in a checkpoint folder). Never throws. */
+const PAUSE_HEAD = "Budget pause until ";
+
+/** True when the file starts with our own PAUSE text (read at most 256 bytes). A hand-made PAUSE is not ours. */
+function ourPauseText(path) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+    const buf = Buffer.alloc(256);
+    const n = readSync(fd, buf, 0, 256, 0);
+    return buf.subarray(0, n).toString("utf8").startsWith(PAUSE_HEAD);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/** Remove PAUSE files: only ours (our text), in a checkpoint folder. Never throws. */
 function removePauseFiles(list) {
   for (const f of list) {
     try {
-      if (isPauseFile(f)) rmSync(f, { force: true });
+      if (isPauseFile(f) && ourPauseText(f)) rmSync(f, { force: true });
     } catch {}
   }
 }
+
+/** grace.json is kept under this size, well inside the 16 KB read cap. */
+export const GRACE_MAX_BYTES = 12 * 1024;
+
+/**
+ * Shrink a grace until its compact JSON fits GRACE_MAX_BYTES: drop the oldest entry of `resumed`, then
+ * `roots`, then the agents, then `pauseFiles` (the hook and agent-start still remove a session's own file).
+ */
+export function fitGrace(g) {
+  const out = { ...g, agents: { ...g.agents }, pauseFiles: [...g.pauseFiles], roots: [...g.roots], resumed: [...g.resumed] };
+  const size = () => Buffer.byteLength(JSON.stringify(out));
+  while (size() > GRACE_MAX_BYTES) {
+    if (out.resumed.length) out.resumed.shift();
+    else if (out.roots.length) out.roots.shift();
+    else if (Object.keys(out.agents).length) {
+      const [oldest] = Object.entries(out.agents).sort((x, y) => x[1].first - y[1].first)[0];
+      delete out.agents[oldest];
+    } else if (out.pauseFiles.length) out.pauseFiles.shift();
+    else break;
+  }
+  return out;
+}
+
+/** grace.json is written compact and fitted, so it stays under the read cap. */
+const writeGrace = (dir, g) => writeAtomic(files(dir).grace, fitGrace(g), { compact: true });
 
 const readPause = (dir) => parsePause(readJson(files(dir).pause).value);
 const readGrace = (dir) => parseGrace(readJson(files(dir).grace).value);
@@ -242,7 +299,7 @@ function maybeRefresh(dir, limits, cfg, nowMs, spawnRefresh) {
   if (lockFresh(files(dir).lock, nowMs)) return false;
   const g = readGrace(dir);
   if (g.refreshAt !== null && Math.abs(nowMs - g.refreshAt) <= GATE_REFRESH_MS) return false;
-  writeAtomic(files(dir).grace, { ...g, refreshAt: nowMs });
+  writeGrace(dir, { ...g, refreshAt: nowMs });
   spawnRefresh();
   return true;
 }
@@ -268,8 +325,18 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
     maybeRefresh(dir, limits, cfg, nowMs, spawnRefresh);
   } catch {}
   const state = pauseState(readPause(dir), limits, cfg, nowMs);
-  const d = gateDecision(state, readGrace(dir), input, nowMs);
-  if (!d) return "";
+  const grace = readGrace(dir);
+  const d = gateDecision(state, grace, input, nowMs);
+  if (!d) {
+    // No pause: a PAUSE file left from an ended pause must not stop this agent. Cheap: only when a
+    // pause was ever recorded.
+    if (!state.active && (grace.window !== null || grace.pauseFiles.length)) {
+      try {
+        tidyPause(dir, grace, typeof input.cwd === "string" && input.cwd ? input.cwd : cwd);
+      } catch {}
+    }
+    return "";
+  }
   afterRead?.();
 
   // Read again just before the write, so a parallel agent's entry is kept (read-merge-write).
@@ -287,14 +354,14 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
       try {
         pauseFile = join(progressDir(at, dir), "PAUSE");
         g.pauseFiles = uniq([...g.pauseFiles, pauseFile], isPauseFile);
-        g.roots = uniq([...g.roots, projectRoot(at).root], isRoot);
+        g.roots = uniq([...g.roots, rootOf(at)].filter(Boolean), isRoot);
       } catch {
         pauseFile = null;
       }
     }
   }
   // grace.json first, so the PAUSE file is listed before it exists.
-  writeAtomic(files(dir).grace, g);
+  writeGrace(dir, g);
   if (pauseFile) {
     try {
       writeText(pauseFile, PAUSE_TEXT(state.wake));
@@ -304,9 +371,10 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
   // `pause off` may have come in since the first read: then take back what was written, and allow.
   const now = pauseState(readPause(dir), limits, loadCfg(dir), nowMs);
   if (!now.active) {
+    // As `pause off` does: nothing of this pause is kept, so no resume sentence comes for it.
     const back = readGrace(dir);
     removePauseFiles(back.pauseFiles);
-    if (back.pauseFiles.length) writeAtomic(files(dir).grace, { ...back, pauseFiles: [] });
+    writeGrace(dir, emptyGrace(null, back.refreshAt));
     return "";
   }
   return d.reason ? denyJson(d.reason) : "";
@@ -323,13 +391,21 @@ export async function onRefresh(ctx) {
   if (JSON.stringify(next) !== JSON.stringify(cur)) writeAtomic(path, next);
 }
 
-const rootOf = (cwd) => {
+/** The project root for a folder, symlinks resolved, so the gate's and the hook's roots compare equal. */
+function rootOf(cwd) {
+  if (typeof cwd !== "string" || !cwd) return null;
+  let root;
   try {
-    return typeof cwd === "string" && cwd ? projectRoot(cwd).root : null;
+    root = projectRoot(cwd).root;
   } catch {
     return null;
   }
-};
+  try {
+    return realpathSync(root);
+  } catch {
+    return root;
+  }
+}
 
 /**
  * This session's PAUSE path, worked out without creating anything (progressDir would make folders and
@@ -346,6 +422,33 @@ function ownPauseFile(cwd, dir) {
 }
 
 /**
+ * With the pause not active: remove the PAUSE files listed in grace.json and this folder's own PAUSE
+ * file, listed or not (only files with our text). Returns the grace with `pauseFiles` cleared.
+ */
+function tidyPause(dir, grace, cwd) {
+  removePauseFiles([ownPauseFile(cwd, dir)].filter(Boolean));
+  if (!grace.pauseFiles.length) return grace;
+  removePauseFiles(grace.pauseFiles);
+  const g = { ...grace, pauseFiles: [] };
+  try {
+    writeGrace(dir, g);
+  } catch {}
+  return g;
+}
+
+/**
+ * Remove every listed PAUSE file and clear the list. For `config set enabled=off` and `uninstall`
+ * (budget.mjs), where no module handler runs any more. Never throws.
+ */
+export function clearPauseFiles(dir) {
+  try {
+    const g = readGrace(dir);
+    removePauseFiles(g.pauseFiles);
+    if (g.pauseFiles.length) writeGrace(dir, { ...g, pauseFiles: [] });
+  } catch {}
+}
+
+/**
  * Handler: { extra: { pause }, said }. Synchronous.
  * - Removes the PAUSE files listed in grace.json whenever the pause is not active (after the reset,
  *   after `pause off`, near the reset), and this session's own PAUSE file too, listed or not: a lost
@@ -359,25 +462,27 @@ export function onHook(ctx) {
   const state = pauseState(readPause(dir), limits, cfg, nowMs);
   let grace = readGrace(dir);
   const graceReset = grace.window !== null && Date.parse(grace.window) <= nowMs;
-  const clearFiles = !state.active && grace.pauseFiles.length > 0;
-  const clearAgents = graceReset && Object.keys(grace.agents).length > 0;
-  if (!state.active) removePauseFiles([ownPauseFile(ctx.cwd, dir)]);
-  if (clearFiles || clearAgents) {
-    if (clearFiles) removePauseFiles(grace.pauseFiles);
-    grace = { ...grace, pauseFiles: clearFiles ? [] : grace.pauseFiles, agents: clearAgents ? {} : grace.agents };
+  if (!state.active) grace = tidyPause(dir, grace, ctx.cwd);
+  if (graceReset && Object.keys(grace.agents).length > 0) {
+    grace = { ...grace, agents: {} };
     try {
-      writeAtomic(files(dir).grace, grace);
+      writeGrace(dir, grace);
     } catch {}
   }
   const root = rootOf(ctx.cwd);
-  const deniedAny = grace.roots.length > 0 && grace.window !== null && state.window !== null && sameReset(grace.window, state.window);
-  const resumeDue = graceReset && nowMs - Date.parse(grace.window) < RESUME_FOR_MS && root !== null && grace.roots.includes(root) && !grace.resumed.includes(root);
+  const sameWin = grace.window !== null && state.window !== null && sameReset(grace.window, state.window);
+  const deniedAny = grace.roots.length > 0 && sameWin;
+  // The pause is over: the reset came, the window changed (an early reset), or the same window fell
+  // under the level (a confirmed drop). Not when it is off only because the reset is near.
+  const ended = graceReset || (grace.window !== null && state.window !== null && (!sameWin || state.used < state.level));
+  const endedAt = graceReset ? Date.parse(grace.window) : nowMs;
+  const resumeDue = ended && !state.active && nowMs - endedAt < RESUME_FOR_MS && root !== null && grace.roots.includes(root) && !grace.resumed.includes(root);
   const pause = { flagged: state.flagged, used: state.used, wake: state.wake, answer: state.answer, deniedAny, resumeDue, active: state.active };
   const said = (flags) => {
     if (!flags?.resume || !resumeDue) return;
     const g = readGrace(dir);
     if (g.resumed.includes(root)) return;
-    writeAtomic(files(dir).grace, { ...g, resumed: uniq([...g.resumed, root], isRoot) });
+    writeGrace(dir, { ...g, resumed: uniq([...g.resumed, root], isRoot) });
   };
   return { extra: { pause }, said };
 }
@@ -391,6 +496,13 @@ export function agentStart(ctx, channel = PAUSE_CHANNEL) {
   const { cfg, limits, nowMs } = ctx;
   if (cfg?.enabled === "off") return { out: "", code: 0 };
   const state = pauseState(readPause(ctx.dir), limits, cfg, nowMs);
+  // A PAUSE file left from an ended pause would stop this agent at its first step: remove it now,
+  // since no prompt hook may have run since the reset (one long turn).
+  if (!state.active) {
+    try {
+      tidyPause(ctx.dir, readGrace(ctx.dir), ctx.cwd);
+    } catch {}
+  }
   const show = channel === "file" ? state.mode !== "off" && state.window !== null && state.resetMs > nowMs && state.used >= state.level : state.active;
   if (!show) return { out: "", code: 0 };
   return { out: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: START_NOTE } }), code: 0 };
@@ -465,7 +577,7 @@ export async function pauseCommand(ctx, { lockWaitMs = LOCK_WAIT_MS } = {}) {
     if (sub === "off") {
       const g = readGrace(dir);
       removePauseFiles(g.pauseFiles);
-      writeAtomic(files(dir).grace, emptyGrace(null, g.refreshAt));
+      writeGrace(dir, emptyGrace(null, g.refreshAt));
     }
   } finally {
     releaseLock(lock, token);

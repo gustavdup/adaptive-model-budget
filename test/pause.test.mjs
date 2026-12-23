@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { holdDrops, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { writeAtomic } from "../skills/agent-budget/scripts/files.mjs";
 import {
-  GRACE_CALLS, GRACE_MS, PAUSE_CHANNEL, R1, R2, START_NOTE, agentStart, gateDecision, gateRun, onHook, onRefresh, parseGrace, parsePause, pauseCommand, pauseState,
+  GRACE_CALLS, GRACE_MS, MAX_AGENTS, MAX_LIST, MAX_PATH, PAUSE_CHANNEL, clearPauseFiles, fitGrace, R1, R2, START_NOTE, agentStart, gateDecision, gateRun, onHook, onRefresh, parseGrace, parsePause, pauseCommand, pauseState,
   pauseWindows, showLines, wakeTime,
 } from "../skills/agent-budget/scripts/pause.mjs";
 import { safeEnv, tempDir, winSkip } from "./safe-env.mjs";
@@ -71,9 +71,12 @@ test("pauseWindows: one odd high reading sets nothing, the second in a row does"
   assert.equal(p1.window, RESET);
   const p2 = pauseWindows(p1, limitsOf(96), cfg, limitsOf(96));
   assert.equal(p2.flagged, true);
-  // A reading under the level resets the count; the flag set before stays for the window.
-  const p3 = pauseWindows(p1, limitsOf(80), cfg, limitsOf(96));
+  // A reading under the level resets the count and the flag.
+  const p3 = pauseWindows(p2, limitsOf(80), cfg, limitsOf(96));
   assert.deepEqual([p3.highReads, p3.flagged], [0, false]);
+  // 90, 96 (flagged), 40, 40, then one odd 96: not active at once.
+  const p4 = pauseWindows(pauseWindows(p3, limitsOf(40), cfg, limitsOf(80)), limitsOf(96), cfg, limitsOf(40));
+  assert.equal(p4.flagged, false);
 });
 
 test("pauseWindows: the last reading within 10 points of the level flags at once", () => {
@@ -211,7 +214,7 @@ test("gateRun denies with every condition true, writes PAUSE in the repo's check
   assert.match(readFileSync(pauseFile, "utf8"), /^Budget pause until \d\d:\d\d\./);
   assert.match(readFileSync(join(root, ".git", "info", "exclude"), "utf8"), /^\.session\/$/m);
   const g = readJ(join(dir, "grace.json"));
-  assert.deepEqual([g.window, g.pauseFiles, g.roots, Object.keys(g.agents)], [RESET, [pauseFile], [root], ["a1"]]);
+  assert.deepEqual([g.window, g.pauseFiles, g.roots, Object.keys(g.agents)], [RESET, [pauseFile], [realpathSync(root)], ["a1"]]);
   assert.ok(existsSync(join(dir, "seen.json")));
   // The grace calls are allowed and counted, then R2.
   for (let i = 1; i <= GRACE_CALLS; i++) assert.equal(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW + i }), "");
@@ -319,7 +322,7 @@ test("onHook removes PAUSE files after the reset and gives the resume sentence o
   assert.ok(!existsSync(file));
   assert.equal(h.extra.pause.resumeDue, false, "another project gets no resume");
   const g = readJ(join(dir, "grace.json"));
-  assert.deepEqual([g.pauseFiles, g.agents, g.roots], [[], {}, [a.root]]);
+  assert.deepEqual([g.pauseFiles, g.agents, g.roots], [[], {}, [realpathSync(a.root)]]);
   h = onHook(ctxOf(dir, { limits: next, nowMs: after, cwd: a.cwd }));
   assert.equal(h.extra.pause.resumeDue, true);
   h.said({ nudge: false, resume: false });
@@ -353,7 +356,7 @@ test("onHook removes this session's own PAUSE file, listed or not, once the paus
       writeAtomic(join(dir, "grace.json"), { v: 1, window: RESET, agents: {}, pauseFiles: [], roots: [], resumed: [] });
     } else {
       mkdirSync(folder, { recursive: true });
-      writeFileSync(file, "x");
+      writeFileSync(file, "Budget pause until 14:07. Stop.\n");
     }
     onHook(ctxOf(dir, { cwd }));
     assert.ok(existsSync(path), `kept while the pause is active (repo ${repo})`);
@@ -484,5 +487,114 @@ test("gate.mjs: bad stdin, 2 MB stdin, missing files, bad JSON give exit 0 and n
     const r = gate(d, input);
     assert.equal(r.status, 0);
     assert.equal(r.stdout, "");
+    assert.equal(r.stderr, "");
   }
+});
+
+// ---------- review fixes (R1.6) ----------
+
+test("one odd high reading never pauses, through holdDrops as refresh runs it: 50, 96, 50, 50", () => {
+  const cfg = cfgOf({ limit_auto_pause: "on" });
+  let prev = null;
+  let pause = null;
+  let t = NOW;
+  for (const used of [50, 96, 50, 50]) {
+    const next = holdDrops(prev, limitsOf(used, { fetchedAt: new Date(t).toISOString() }), t);
+    pause = pauseWindows(pause, next, cfg, prev);
+    assert.equal(pause.flagged, false, `after ${used} (stored ${next.five_hour.used}, held ${next.held?.five_hour})`);
+    assert.equal(pauseState(pause, next, cfg, t).active, false);
+    prev = next;
+    t += 15 * MIN;
+  }
+});
+
+test("agentStart and the gate's no-pause path remove a PAUSE file left from a reset window", () => {
+  for (const via of ["agentStart", "gate"]) {
+    const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+    const { root, cwd } = project(true);
+    assert.ok(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW }));
+    const file = join(root, ".session", "agents", "PAUSE");
+    assert.ok(existsSync(file));
+    // The reset passes in one long turn: no prompt hook runs.
+    const after = Date.parse(RESET) + 5 * MIN;
+    const next = limitsOf(3, { reset: "2026-12-23T19:03:00Z" });
+    if (via === "agentStart") {
+      assert.equal(agentStart(ctxOf(dir, { limits: next, nowMs: after, cwd })).out, "");
+    } else {
+      writeAtomic(join(dir, "limits.json"), next);
+      assert.equal(gateRun(dir, { agent_id: "a9", cwd }, { nowMs: after }), "");
+    }
+    assert.ok(!existsSync(file), via);
+    assert.deepEqual(readJ(join(dir, "grace.json")).pauseFiles, [], via);
+  }
+});
+
+test("the resume sentence is still due 9 hours after the reset, and after an early end", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const a = project(true);
+  assert.ok(gateRun(dir, { agent_id: "a1", cwd: a.cwd }, { nowMs: NOW }));
+  const late = Date.parse(RESET) + 9 * 3_600_000;
+  assert.equal(onHook(ctxOf(dir, { limits: limitsOf(10, { reset: new Date(late + 3_600_000).toISOString() }), nowMs: late, cwd: a.cwd })).extra.pause.resumeDue, true);
+  // An early reset: the reading's window moved before the old reset time.
+  const early = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  assert.ok(gateRun(early, { agent_id: "a1", cwd: a.cwd }, { nowMs: NOW }));
+  const h = onHook(ctxOf(early, { limits: limitsOf(2, { reset: "2026-12-23T17:00:00Z" }), nowMs: NOW + 10 * MIN, cwd: a.cwd }));
+  assert.equal(h.extra.pause.resumeDue, true);
+  // Off only because the reset is near: not over yet.
+  const near = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  assert.ok(gateRun(near, { agent_id: "a1", cwd: a.cwd }, { nowMs: NOW }));
+  assert.equal(onHook(ctxOf(near, { nowMs: Date.parse(RESET) - 10 * MIN, cwd: a.cwd })).extra.pause.resumeDue, false);
+});
+
+test("a hand-made PAUSE file is never removed", async () => {
+  const dir = setup({ limits: limitsOf(50) });
+  const { root, cwd } = project(true);
+  const file = join(root, ".session", "agents", "PAUSE");
+  mkdirSync(join(root, ".session", "agents"), { recursive: true });
+  writeFileSync(file, "stop, please\n");
+  writeAtomic(join(dir, "grace.json"), { v: 1, window: RESET, agents: {}, pauseFiles: [file], roots: [], resumed: [] });
+  onHook(ctxOf(dir, { limits: limitsOf(50), cwd }));
+  agentStart(ctxOf(dir, { limits: limitsOf(50), cwd }));
+  await pauseCommand({ ...ctxOf(dir), args: ["off"] });
+  clearPauseFiles(dir);
+  assert.equal(readFileSync(file, "utf8"), "stop, please\n");
+});
+
+test("clearPauseFiles removes the listed PAUSE files (for enabled=off and uninstall)", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const { root, cwd } = project(true);
+  assert.ok(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW }));
+  clearPauseFiles(dir);
+  assert.ok(!existsSync(join(root, ".session", "agents", "PAUSE")));
+  assert.deepEqual(readJ(join(dir, "grace.json")).pauseFiles, []);
+  clearPauseFiles(join(tempDir(), "missing"));
+});
+
+test("a reset more than 6 hours away is not trusted", () => {
+  const far = new Date(NOW + 7 * 3_600_000).toISOString();
+  assert.equal(pauseState(flaggedPause("yes", far), limitsOf(96, { reset: far }), cfgOf(), NOW).active, false);
+});
+
+test("grace.json at its caps stays under 16 KB", () => {
+  const dir = setup();
+  const long = (i) => `/${String(i).padStart(4, "0")}${"x".repeat(MAX_PATH - 40)}/.session/agents/PAUSE`;
+  const agents = {};
+  for (let i = 0; i < MAX_AGENTS + 20; i++) agents[`${"a".repeat(60)}${String(i).padStart(4, "0")}`] = { first: NOW + i, n: 6 };
+  const raw = { v: 1, window: RESET, agents, pauseFiles: Array.from({ length: 30 }, (_, i) => long(i)), roots: Array.from({ length: 30 }, (_, i) => long(i).slice(0, MAX_PATH)), resumed: Array.from({ length: 30 }, (_, i) => long(i).slice(0, MAX_PATH)), refreshAt: NOW };
+  writeAtomic(join(dir, "grace.json"), fitGrace(parseGrace(raw)), { compact: true });
+  const g = parseGrace(raw);
+  assert.equal(Object.keys(g.agents).length, MAX_AGENTS);
+  assert.ok(g.pauseFiles.length <= MAX_LIST && g.roots.length <= MAX_LIST);
+  assert.ok(statSync(join(dir, "grace.json")).size < 16 * 1024, String(statSync(join(dir, "grace.json")).size));
+  // What is kept still parses back whole: the newest pause files stay longest.
+  const back = parseGrace(readJ(join(dir, "grace.json")));
+  assert.ok(back.pauseFiles.length > 0 && back.window === RESET);
+});
+
+test("the gate's race branch keeps nothing of the cancelled pause", () => {
+  const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+  const { cwd } = project(true);
+  gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW, afterRead: () => writeAtomic(join(dir, "pause.json"), flaggedPause("no")) });
+  const g = readJ(join(dir, "grace.json"));
+  assert.deepEqual([g.window, g.agents, g.roots, g.pauseFiles], [null, {}, [], []]);
 });

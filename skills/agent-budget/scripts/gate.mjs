@@ -11,6 +11,9 @@
 // Nothing is imported statically: the fast path loads no module at all, and a broken module can never
 // stop this file loading.
 if (process.env.EVAL_MODEL_BUDGET_FIXTURE !== undefined) process.exit(0);
+// Last resort: whatever throws, allow the call silently (exit 0, nothing on stderr).
+process.on("uncaughtException", () => process.exit(0));
+process.on("unhandledRejection", () => process.exit(0));
 
 const STDIN_CAP = 1024 * 1024;
 const STDIN_WAIT_MS = 250;
