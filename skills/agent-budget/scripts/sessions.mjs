@@ -61,6 +61,9 @@ function parseEntry(e) {
   if (!isObj(e) || !fin(e.t)) return null;
   const out = { p: typeof e.p === "string" && HASH.test(e.p) ? e.p : "", t: Math.floor(e.t), b: typeof e.b === "string" && /^[0-9a-f]{1,18}$/.test(e.b) ? e.b.padStart(18, "0") : "0".repeat(18), a: {} };
   if (isObj(e.a)) for (const [k, v] of Object.entries(e.a)) if (HASH.test(k) && fin(v) && v !== 0) out.a[k] = Math.floor(v);
+  // `r`: agents that ended (a stop, or a foreground return), by time. Kept apart from the tombstones
+  // in `a`, so a duplicate stop or a lost stop never reads as "its stop came first" (W3.3 m8).
+  if (isObj(e.r)) for (const [k, v] of Object.entries(e.r)) if (HASH.test(k) && fin(v) && v > 0) (out.r ??= {})[k] = Math.floor(v);
   if (fin(e.u) && e.u >= 0) out.u = e.u;
   return out;
 }
@@ -107,11 +110,25 @@ function tidyAgents(a, nowS) {
   return Object.fromEntries(keep);
 }
 
+/** Keep `ended` markers under TOMB_S old (at most MAX_AGENTS, newest first); none left: no `r` key. */
+function tidyEnded(e, nowS) {
+  if (!isObj(e.r)) return;
+  const keep = Object.entries(e.r)
+    .filter(([, v]) => nowS - v < TOMB_S && v <= nowS + FUTURE_S)
+    .sort((x, y) => y[1] - x[1])
+    .slice(0, MAX_AGENTS);
+  if (keep.length) e.r = Object.fromEntries(keep);
+  else delete e.r;
+}
+
 /** Drop times from a clock that was ahead: an entry seen in the future, and agents started in the future. */
 function dropFuture(all, nowS) {
   for (const [k, e] of Object.entries(all.s)) {
     if (e.t > nowS + FUTURE_S) delete all.s[k];
-    else e.a = tidyAgents(e.a, nowS);
+    else {
+      e.a = tidyAgents(e.a, nowS);
+      tidyEnded(e, nowS);
+    }
   }
 }
 
@@ -119,6 +136,7 @@ function dropFuture(all, nowS) {
 function tidy(all, nowS, self = null) {
   for (const [k, e] of Object.entries(all.s)) {
     e.a = tidyAgents(e.a, nowS);
+    tidyEnded(e, nowS);
     if ((nowS - e.t > PRUNE_S || e.t > nowS + FUTURE_S) && k !== self) delete all.s[k];
   }
   // Newest first, but a session holding a live agent (a long foreground agent fires no hook) before any without.
@@ -133,7 +151,10 @@ function tidy(all, nowS, self = null) {
   // Byte trim (only at extreme loads): tombstones first, then the oldest sessions with no live agent, then the oldest.
   const size = () => JSON.stringify(all).length + 1;
   if (size() <= MAX_BYTES) return all;
-  for (const e of Object.values(all.s)) for (const [k, v] of Object.entries(e.a)) if (v < 0) delete e.a[k];
+  for (const e of Object.values(all.s)) {
+    delete e.r;
+    for (const [k, v] of Object.entries(e.a)) if (v < 0) delete e.a[k];
+  }
   for (const pass of [(e) => liveAgents(e, nowS) === 0, () => true]) {
     for (const k of [...keys].reverse()) {
       if (size() <= MAX_BYTES) return all;
@@ -298,18 +319,29 @@ export const stampSession = (dir, event, input, nowMs = Date.now(), opts = {}) =
       if (proj) e.p = proj;
       if (agent) {
         const cur = e.a[agent];
+        const ended = (e.r ??= {});
         if (event === "start") {
-          if (cur < 0 && nowS + cur < TOMB_S) delete e.a[agent]; // its stop came first
-          else e.a[agent] = nowS;
+          // A tombstone (a stop with no start yet) means its stop came first. An `ended` marker does
+          // not: a continued agent's start always counts.
+          if (cur < 0 && nowS + cur < TOMB_S && !(agent in ended)) delete e.a[agent];
+          else {
+            e.a[agent] = nowS;
+            delete ended[agent];
+          }
         } else if (event === "stop") {
-          // Live: it ended. A marker (its return or an earlier stop): cleared. Nothing: a stop before its start.
-          if (cur !== undefined) delete e.a[agent];
-          else e.a[agent] = -nowS;
+          // Live, or already ended (its return, or a stop sent twice): it ended. Nothing known: a stop
+          // before its start, so a tombstone.
+          if (cur > 0 || agent in ended) {
+            delete e.a[agent];
+            ended[agent] = nowS;
+          } else e.a[agent] = -nowS;
         } else if (foregroundDone && cur > 0) {
-          // A foreground return: leave a marker that its late stop clears, so a continued agent's start
-          // after that stop is counted again.
-          e.a[agent] = -nowS;
+          // A foreground return: it ended. Its late stop finds the marker, and a continued agent's
+          // start after that counts again.
+          delete e.a[agent];
+          ended[agent] = nowS;
         }
+        if (!Object.keys(ended).length) delete e.r;
       }
       all.s[self] = e;
       tidy(all, nowS, self);

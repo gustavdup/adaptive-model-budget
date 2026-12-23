@@ -186,7 +186,8 @@ test("a foreground return removes the agent; async_launched does not", () => {
   stamp(dir, "agent-call", { agent_id: "nested-parent", tool_response: { agentId: "fg", status: "completed" } });
   const live = () => Object.entries(agents(dir)).filter(([, v]) => v > 0).map(([k]) => k);
   assert.deepEqual(live(), [H("bg")]);
-  assert.ok(agents(dir)[H("fg")] < 0, "a marker for its late stop");
+  assert.ok(!(H("fg") in agents(dir)), "no tombstone");
+  assert.ok(read(dir).s[H("sess-A")].r[H("fg")] > 0, "an ended marker for its late stop");
   // A return for an unknown agent leaves nothing.
   stamp(dir, "agent-call", { tool_response: { agentId: "zz", status: "completed" } });
   assert.ok(!(H("zz") in agents(dir)));
@@ -205,6 +206,33 @@ test("every order of start, stop and return ends clean; a continued agent counts
     stamp(dir, "start", { agent_id: "A" }, NOW + MIN);
     assert.ok(agents(dir)[H("A")] > 0, `continued after ${order.join(",")}`);
   }
+});
+
+test("a continued agent counts after a lost stop or a stop sent twice (W3.3 m8)", () => {
+  const live = (dir) => othersView(parseSessions(read(dir)), null, NOW + 3 * MIN).agents;
+  // (a) start, foreground return, the async stop is lost, continued within 10 minutes.
+  const a = cfgDir();
+  stamp(a, "start", { agent_id: "A" });
+  stamp(a, "agent-call", { tool_response: { agentId: "A", status: "completed" } }, NOW + 1000);
+  stamp(a, "start", { agent_id: "A" }, NOW + 2 * MIN);
+  assert.equal(live(a), 1, "(a) counted");
+  // (b) start, stop, the same stop again 2 s later, continued within 10 minutes.
+  const b = cfgDir();
+  stamp(b, "start", { agent_id: "B" });
+  stamp(b, "stop", { agent_id: "B" }, NOW + 1000);
+  stamp(b, "stop", { agent_id: "B" }, NOW + 3000);
+  assert.ok(!(H("B") in agents(b)), "(b) no tombstone from the second stop");
+  stamp(b, "start", { agent_id: "B" }, NOW + 2 * MIN);
+  assert.equal(live(b), 1, "(b) counted");
+  // A true stop before its start still swallows the start.
+  const c = cfgDir();
+  stamp(c, "stop", { agent_id: "C" });
+  stamp(c, "start", { agent_id: "C" }, NOW + 1000);
+  assert.equal(live(c), 0);
+  // Ended markers go after 10 minutes.
+  stamp(b, "stop", { agent_id: "B" }, NOW + 3 * MIN);
+  stamp(b, "prompt", {}, NOW + 14 * MIN);
+  assert.equal(read(b).s[H("sess-A")].r, undefined);
 });
 
 test("the 120-minute cut-off", () => {
