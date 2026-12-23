@@ -96,6 +96,12 @@ test("agentCost flags a default price (dp), and parseCosts keeps a good dp only"
   for (const bad of [-1, "1", 1e12, null]) assert.equal(parseCosts({ v: 1, dp: bad }).dp, 0);
 });
 
+test("fanoutSlots after a 5h reset: used 0 and the full 300 minutes give room up to the cap", () => {
+  const n = fanoutSlots({ used: 0, resetsInMin: 300, cost: { points: 10, ppd: 1, min: 30 }, cap: 6, mode: "open" });
+  assert.ok(Number.isInteger(n) && n >= 2 && n <= 6, String(n));
+  assert.equal(fanoutSlots({ used: 0, resetsInMin: 300, cap: 6, mode: "open" }), 3, "fixed numbers before calibration");
+});
+
 test("agentCost streams a 5 MB transcript", async () => {
   const d = tempDir();
   const f = join(d, "big.jsonl");
