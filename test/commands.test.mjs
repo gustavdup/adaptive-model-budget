@@ -232,7 +232,7 @@ test("buildBudget takes extra and returns said; empty or null slots change nothi
 test("the hooks never depend on the process folder", { skip: process.platform === "win32" && "Windows cannot remove a process's current folder" }, () => {
   // A session's folder can vanish (a removed worktree): the line must not change.
   const dir = freshDir();
-  const want = hook(dir, { nowMs: NOW, spawnRefresh: () => {}, modules: [] });
+  const want = hook(dir, { nowMs: NOW, spawnRefresh: () => {} });
   const gone = join(tmp(), "gone");
   mkdirSync(gone);
   const r = spawnSync(process.execPath, ["-e", `process.chdir(${JSON.stringify(gone)}); require("node:fs").rmSync(${JSON.stringify(gone)}, { recursive: true }); import(${JSON.stringify(new URL("../skills/agent-budget/scripts/budget.mjs", import.meta.url).href)}).then((m) => { console.log(m.hook(process.env.MODEL_BUDGET_DIR, { nowMs: ${NOW}, spawnRefresh: () => {} })); console.log(m.agentHook(process.env.MODEL_BUDGET_DIR, { nowMs: ${NOW}, spawnRefresh: () => {} }) === "" ? "quiet" : "spoke"); });`], { encoding: "utf8", env: safeEnv(dir, { MODEL_BUDGET_NO_JOB: "1" }) });
