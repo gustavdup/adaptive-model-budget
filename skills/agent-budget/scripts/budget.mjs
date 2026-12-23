@@ -105,10 +105,10 @@ function recordHistory(dir, file, nowMs) {
   }
 }
 
-/** Keep run.log private and small. It is cut in place, because the job writes to it in append mode. */
 /**
  * Remove temp files a killed run left behind (`<own file>.<pid>.tmp`, W3.3 m11): only names from
  * OWN_FILES, only plain files, only when older than `minAgeMs` (a live writer's file is seconds old).
+ * `minAgeMs <= 0` (uninstall) removes them whatever their time, a same-millisecond or future one too.
  */
 export function dropTemps(dir, minAgeMs = TEMP_MAX_AGE_MS, nowMs = Date.now()) {
   let names = [];
@@ -122,11 +122,12 @@ export function dropTemps(dir, minAgeMs = TEMP_MAX_AGE_MS, nowMs = Date.now()) {
     if (!m || !OWN_FILES.includes(m[1])) continue;
     try {
       const st = lstatSync(join(dir, n));
-      if (st.isFile() && nowMs - st.mtimeMs >= minAgeMs) rmSync(join(dir, n), { force: true });
+      if (st.isFile() && (minAgeMs <= 0 || nowMs - st.mtimeMs >= minAgeMs)) rmSync(join(dir, n), { force: true });
     } catch {}
   }
 }
 
+/** Keep run.log private and small. It is cut in place, because the job writes to it in append mode. */
 export function tidyLog(dir) {
   const p = join(dir, "run.log");
   try {

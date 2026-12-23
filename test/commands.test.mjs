@@ -327,6 +327,16 @@ test("dropTemps removes our own old temp files only (W3.3 m11)", () => {
   assert.deepEqual(readdirSync(dir).sort(), ["limits.json.tmp", "notes.txt", "other.json.12.tmp"]);
 });
 
+test("dropTemps with no age (uninstall) removes a same-millisecond and a future-dated temp file (W5.1 m3)", () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "grace.json.1.tmp"), "x");
+  writeFileSync(join(dir, "limits.json.2.tmp"), "x");
+  const ahead = new Date(Date.now() + 5 * 60_000);
+  utimesSync(join(dir, "limits.json.2.tmp"), ahead, ahead);
+  dropTemps(dir, 0, 0); // a clock at 0: every file is "in the future"
+  assert.deepEqual(readdirSync(dir), []);
+});
+
 test("HOOK_COMMANDS names every hook command", () => {
   assert.deepEqual(HOOK_COMMANDS, ["hook", "agent-hook", "agent-start", "agent-stop", "session-start", "pre-compact"]);
 });

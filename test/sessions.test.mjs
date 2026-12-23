@@ -551,6 +551,30 @@ test("a lock whose time moved after the take is still released, by its token", a
   assert.ok(!existsSync(lock));
 });
 
+test("on win32 a busy code waits 50 ms, or to the deadline with busyWait (W5.1 m2)", winSkip("chmod"), async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root ignores folder modes");
+  const { takeLock } = await import(MOD);
+  const dir = cfgDir();
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, 0o500); // the open fails with EACCES, which win32 reads as busy
+  try {
+    const lock = join(dir, "grace.lock");
+    let start = Date.now();
+    assert.equal(takeLock(lock, 400, { platform: "win32" }), null);
+    const short = Date.now() - start;
+    start = Date.now();
+    assert.equal(takeLock(lock, 400, { platform: "win32", busyWait: true }), null);
+    const long = Date.now() - start;
+    assert.ok(short < 300, `gave up after ${short} ms`);
+    assert.ok(long >= 390, `waited ${long} ms`);
+    start = Date.now();
+    assert.equal(takeLock(lock, 400, { platform: "linux", busyWait: true }), null);
+    assert.ok(Date.now() - start < 300, "only win32 reads the code as busy");
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+});
+
 test("times from a clock that was ahead are dropped", () => {
   const dir = cfgDir();
   stampSession(dir, "start", { session_id: "ahead", agent_id: "x" }, NOW + 30 * 24 * 60 * MIN, { env: {} });

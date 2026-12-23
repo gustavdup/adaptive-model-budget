@@ -33,7 +33,7 @@ Never review, final check or search agents, even inside a large fan-out: the exc
 
 ## The blocks
 
-The progress file header, the brief block, the one line for every other brief and the resume brief are in the skill itself, under "Brief blocks". Copy them from there word for word. Fill in only the `<…>` slots.
+The progress file header, the brief block, the one line for every other brief and the resume brief are in the skill itself, under "Brief blocks". Copy them from there word for word. Fill in only the slots it names.
 
 ## Reading a progress file
 

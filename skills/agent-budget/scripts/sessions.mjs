@@ -1,13 +1,14 @@
 // model-budget: other local sessions and their running agents (item 13).
 // A heartbeat in sessions.json, under sessions.lock. Only hashes and times, never a path or raw id.
 //
-// sessions.json: { v: 1, s: { "<session hash>": { p, t, b, a, u } } }
+// sessions.json: { v: 1, s: { "<session hash>": { p, t, b, a, r, u } } }
 // - p: shortHash of the project root, or "" (a transcript with no heartbeat);
 // - t: last seen, epoch seconds;
 // - b: activity bits as 18 hex digits, one bit per 5-minute slot over the last 6 hours. Bit 0 is the
 //   slot that holds `t`, bit i the slot i steps before it;
 // - a: live agents, { "<agent hash>": start epoch s }. A negative value is a tombstone: a stop that came
 //   before its start, at minus the stop time. It lives 10 minutes;
+// - r: agents that ended, { "<agent hash>": end epoch s }, kept 10 minutes, so a late stop finds them;
 // - u: US dollars per hour, from transcript tails, with transcripts=on only.
 
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -148,7 +149,7 @@ function tidy(all, nowS, self = null) {
     for (const k of keys) if (!keep.has(k)) delete all.s[k];
     keys = keys.filter((k) => keep.has(k));
   }
-  // Byte trim (only at extreme loads): tombstones first, then the oldest sessions with no live agent, then the oldest.
+  // Byte trim (only at extreme loads): the `r` maps and tombstones first, then the oldest sessions with no live agent, then the oldest.
   const size = () => JSON.stringify(all).length + 1;
   if (size() <= MAX_BYTES) return all;
   for (const e of Object.values(all.s)) {
@@ -176,8 +177,10 @@ const staleAge = (ageMs) => ageMs > LOCK_STALE_MS || ageMs < -LOCK_STALE_MS;
  * Take sessions.lock within `waitMs`. Returns { token, ino, mtime }, or null. A lock older than
  * LOCK_STALE_MS (or dated that far ahead) is broken. Every pass checks the deadline, so a lock that
  * cannot be removed never spins. The file holds the pid, time and a random part: the token.
+ * On Windows a busy code counts as busy for BUSY_WIN_MS, or until the deadline with `busyWait`
+ * (grace.lock: many agents at the gate at once meet a lock being removed long after 50 ms).
  */
-export function takeLock(path, waitMs, { platform = process.platform } = {}) {
+export function takeLock(path, waitMs, { platform = process.platform, busyWait = false } = {}) {
   const startMs = Date.now();
   const end = startMs + Math.max(0, waitMs);
   const token = `${process.pid} ${startMs} ${Math.random().toString(36).slice(2)}\n`;
@@ -195,7 +198,7 @@ export function takeLock(path, waitMs, { platform = process.platform } = {}) {
         continue;
       }
       // On Windows a lock being removed is "delete pending" for a moment: busy, not unwritable.
-      if (platform === "win32" && BUSY_WIN.has(e.code) && Date.now() - startMs < BUSY_WIN_MS) continue;
+      if (platform === "win32" && BUSY_WIN.has(e.code) && (busyWait || Date.now() - startMs < BUSY_WIN_MS)) continue;
       return null; // no folder, or not writable
     }
     try {

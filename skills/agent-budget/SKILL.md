@@ -149,7 +149,7 @@ More detail on sizing and on reading progress files: [references/fan-out.md](ref
 **The checkpoint contract is the main safety net for long subagents.** An agent that saves after every step can be resumed from any stop: a limit, a crash, a closed session or a pause. The pause only makes the stop cleaner.
 
 - **Who gets it:** build agents of a large task, agents in a fan-out of three or more, and any agent likely to run over about 10 minutes. Never review, final check or search agents, even in a large fan-out. Only agents given the brief block keep a progress file or are ever resumed.
-- **Where:** run `progress-dir` once and use the absolute folder it prints. In a git repo it is `<repo root>/.session/agents/`, hidden from git through `info/exclude`. Outside a repo it is under `~/.config/model-budget/progress/`.
+- **Where:** run `progress-dir` once and use the absolute folder it prints. In a git repo it is `<repo root>/.session/agents/`, hidden from git through `info/exclude` (unless that file is over 16 KB). Outside a repo it is under `~/.config/model-budget/progress/`.
 - **This session's tag:** pick it once, for example the clock time of the first brief (`s1405`), and use it in every header. With session records on, write it into `RESUME.md`, so it survives a compaction.
 - **Before you spawn,** write the agent's `<folder>/<id>-progress.md` yourself with the header below. A new session can resume from that header alone. Pick an id no file in the folder uses yet. If the brief is long, save it too, as `<folder>/<id>-brief.md`, and add a line `brief file: <path>` to the header.
 - **Worktree or shared tree:** say which in the brief, by its exact path and branch. Prefer worktree isolation when the Agent tool offers it. Only an agent in its own worktree commits; in a shared tree nobody commits or switches branch. Nobody pushes.
@@ -158,7 +158,7 @@ More detail on sizing and on reading progress files: [references/fan-out.md](ref
 
 ### Brief blocks
 
-Copy each block word for word. Fill in only the `<…>` slots and change no other word: the agents, and the resume, depend on these exact lines. Do not write your own version.
+Copy each block word for word. Fill in `<folder>`, `<id>`, `<path>`, `<branch>`, the header slots and the resume brief's last line, and change no other word: the agents, and the resume, depend on these exact lines. Leave `<step>`, `<commit or "no commit">` and `<reason>` as they are: the agent fills those. Do not write your own version.
 
 **Header** of `<folder>/<id>-progress.md`, written by you before the spawn:
 

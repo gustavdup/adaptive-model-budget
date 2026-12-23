@@ -191,7 +191,7 @@ A subagent that saves its progress after every step can carry on after any stop:
 
 The checkpoint folder:
 
-- **In a git repo:** `<repo root>/.session/agents/`. Every worktree of the repo uses the main root. The plugin adds `.session/` once to the repo's `.git/info/exclude`, so these files never show up in `git status`. It never touches `.gitignore`. The line it adds is:
+- **In a git repo:** `<repo root>/.session/agents/`. Every worktree of the repo uses the main root. The plugin adds `.session/` once to the repo's `.git/info/exclude` (unless that file is over 16 KB), so these files never show up in `git status`. It never touches `.gitignore`. The line it adds is:
 
   ```
   .session/

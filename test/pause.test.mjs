@@ -190,12 +190,12 @@ test("parseGrace keeps only PAUSE files in a checkpoint folder", () => {
   const g = parseGrace({
     v: 1,
     window: RESET,
-    agents: { a1: { first: NOW, n: 2 }, "bad key!": { first: NOW, n: 1 }, a2: { first: "x", n: 1 } },
+    agents: { "0123abcd": { first: NOW, n: 2 }, "bad key!": { first: NOW, n: 1 }, a1: { first: NOW, n: 1 }, "0123ABCD": { first: NOW, n: 1 }, "89abcdef": { first: "x", n: 1 } },
     pauseFiles: ["/etc/passwd", "/x/.session/agents/PAUSE", "/c/progress/slug-1/PAUSE", "relative/.session/agents/PAUSE", "/x/other/PAUSE", "/x/.session/agents/PAUSE"],
     roots: ["0123abcd", "/x", "rel", 5],
     resumed: [],
   });
-  assert.deepEqual(Object.keys(g.agents), ["a1"]);
+  assert.deepEqual(Object.keys(g.agents), ["0123abcd"], "keys are 8 hex digits only (W5.1 m6)");
   assert.deepEqual(g.pauseFiles, ["/x/.session/agents/PAUSE", "/c/progress/slug-1/PAUSE"]);
   assert.deepEqual(g.roots, ["0123abcd"], "short hashes only, never a path (W3.3 m14)");
   assert.deepEqual(parseGrace("nope").agents, {});
@@ -301,6 +301,24 @@ test("gateRun starts a background refresh when the reading is old and 5h tight, 
   let m = 0;
   gateRun(locked, { agent_id: "a1", cwd }, { nowMs: Date.now(), spawnRefresh: () => m++ });
   assert.equal(m, 0, "a check is running");
+});
+
+test("the gate's refresh stamp runs under grace.lock, and writes without it when the lock is held (W5.1 m1)", () => {
+  const { cwd } = project(true);
+  const old = new Date(NOW - 6 * MIN).toISOString();
+  const dir = setup({ limits: limitsOf(80, { fetchedAt: old }) });
+  let n = 0;
+  gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW, spawnRefresh: () => n++ });
+  assert.equal(n, 1);
+  assert.equal(existsSync(join(dir, "grace.lock")), false, "the lock is released");
+  assert.equal(readJ(join(dir, "grace.json")).refreshAt, NOW);
+  // A lock held by another run (fresh, not stale): after the wait it writes anyway (fail-open).
+  const held = setup({ limits: limitsOf(80, { fetchedAt: old }) });
+  writeFileSync(join(held, "grace.lock"), "999 0 x\n");
+  let m = 0;
+  gateRun(held, { agent_id: "a1", cwd }, { nowMs: NOW, spawnRefresh: () => m++ });
+  assert.equal(m, 1);
+  assert.equal(readJ(join(held, "grace.json")).refreshAt, NOW);
 });
 
 // ---------- the hook: PAUSE removal, resume ----------
@@ -620,7 +638,7 @@ test("grace.json at its caps stays under 16 KB", () => {
   const dir = setup();
   const long = (i) => `/${String(i).padStart(4, "0")}${"x".repeat(MAX_PATH - 40)}/.session/agents/PAUSE`;
   const agents = {};
-  for (let i = 0; i < MAX_AGENTS + 20; i++) agents[`${"a".repeat(60)}${String(i).padStart(4, "0")}`] = { first: NOW + i, n: 6 };
+  for (let i = 0; i < MAX_AGENTS + 20; i++) agents[(0xa0000000 + i).toString(16)] = { first: NOW + i, n: 6 };
   const raw = { v: 1, window: RESET, agents, pauseFiles: Array.from({ length: 30 }, (_, i) => long(i)), roots: Array.from({ length: 30 }, (_, i) => long(i).slice(0, MAX_PATH)), resumed: Array.from({ length: 30 }, (_, i) => long(i).slice(0, MAX_PATH)), refreshAt: NOW };
   writeAtomic(join(dir, "grace.json"), fitGrace(parseGrace(raw)), { compact: true });
   const g = parseGrace(raw);

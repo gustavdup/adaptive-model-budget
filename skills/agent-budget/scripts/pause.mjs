@@ -4,8 +4,9 @@
 // and `pause on` / `pause off` write it, all under refresh.lock. The gate never writes it.
 // grace.json holds what the gate did: the agents it denied (with their grace calls), the PAUSE files it
 // wrote and the project roots they are in. The gate, the hook and `pause off` write it. The gate's
-// read-merge-write runs under grace.lock (wait 1 s, stale at 2 s, the sessions.lock code). When the lock
-// cannot be had it writes anyway: a lost entry then gives that agent its grace calls again.
+// read-merge-write and its refresh stamp run under grace.lock (wait 1 s, stale at 2 s, the sessions.lock
+// code; on Windows a busy code waits to the deadline). When the lock cannot be had it writes anyway: a
+// lost entry then gives that agent its grace calls again.
 //
 // The gate's slow path lives here (gateRun), so tests can drive it. gate.mjs is a thin entry.
 import { closeSync, mkdirSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -166,7 +167,7 @@ export function parseGrace(raw) {
   if (!isObj(raw) || raw.v !== 1) return emptyGrace();
   const agents = {};
   if (isObj(raw.agents)) {
-    const ok = Object.entries(raw.agents).filter(([k, a]) => /^[A-Za-z0-9_-]{1,64}$/.test(k) && isObj(a) && isMs(a.first) && Number.isInteger(a.n) && a.n >= 0);
+    const ok = Object.entries(raw.agents).filter(([k, a]) => /^[0-9a-f]{8}$/.test(k) && isObj(a) && isMs(a.first) && Number.isInteger(a.n) && a.n >= 0);
     ok.sort((x, y) => y[1].first - x[1].first);
     for (const [k, a] of ok.slice(0, MAX_AGENTS)) agents[k] = { first: a.first, n: Math.min(a.n, 1000) };
   }
@@ -296,9 +297,19 @@ function maybeRefresh(dir, limits, cfg, nowMs, spawnRefresh) {
   if (!(Date.parse(five.resets_at) > nowMs) || five.used < cfg.thresholds.tight) return false;
   if (limits.last_error && nowMs - Date.parse(limits.last_error.at) <= GATE_REFRESH_MS) return false;
   if (lockFresh(files(dir).lock, nowMs)) return false;
-  const g = readGrace(dir);
-  if (g.refreshAt !== null && Math.abs(nowMs - g.refreshAt) <= GATE_REFRESH_MS) return false;
-  writeGrace(dir, { ...g, refreshAt: nowMs });
+  const recent = (g) => g.refreshAt !== null && Math.abs(nowMs - g.refreshAt) <= GATE_REFRESH_MS;
+  if (recent(readGrace(dir))) return false;
+  // Read, check and write again under grace.lock, so no merge is lost and gates at the same instant
+  // start one refresh. Without the lock it writes anyway (fail-open), as before.
+  const lock = join(dir, "grace.lock");
+  const held = takeWaitLock(lock, GRACE_LOCK_WAIT_MS, { busyWait: true });
+  try {
+    const g = readGrace(dir);
+    if (recent(g)) return false;
+    writeGrace(dir, { ...g, refreshAt: nowMs });
+  } finally {
+    if (held) releaseWaitLock(lock, held);
+  }
   spawnRefresh();
   return true;
 }
@@ -341,7 +352,7 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
   // Read again just before the write, so a parallel agent's entry is kept (read-merge-write), under
   // grace.lock so agents at the gate together do not lose each other's entries.
   const lock = join(dir, "grace.lock");
-  const held = takeWaitLock(lock, GRACE_LOCK_WAIT_MS);
+  const held = takeWaitLock(lock, GRACE_LOCK_WAIT_MS, { busyWait: true });
   let pauseFile = null;
   try {
     pauseFile = mergeGrace(dir, d, input, cwd);
