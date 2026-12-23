@@ -7,7 +7,8 @@
 
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, parse as parsePath, relative, resolve } from "node:path";
 import { appendLine, excludePath, gitDirs, projectRoot, projectSlug, readJson, readTail, shortHash, writeAtomic } from "./files.mjs";
 
 /** records.json roots are cut, oldest first, to stay under this many characters (the read cap is 16 KB). */
@@ -514,7 +515,21 @@ One line per decision, with the date and who made it.
 `;
 const TEMPLATES = { "RESUME.md": RESUME_TEMPLATE, "session-state.md": STATE_TEMPLATE, "decisions.md": DECISIONS_TEMPLATE };
 
-/** `records init` and `records status`: { out, code }. */
+const realOr = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+/** True for the home folder or a filesystem root, where `records init` refuses to write. */
+export function homeOrRoot(root, home = homedir()) {
+  const r = realOr(root);
+  if (parsePath(r).root === r) return true;
+  return typeof home === "string" && home !== "" && r === realOr(home);
+}
+
+/** `records init` and `records status`: { out, code }. `ctx.home` (tests) overrides the home folder. */
 export function recordsCommand(ctx) {
   const sub = ctx.args?.[0];
   if (typeof ctx.cwd !== "string" || !ctx.cwd) return { out: "Cannot tell the current folder.", code: 1 };
@@ -535,6 +550,7 @@ export function recordsCommand(ctx) {
     return { out: out.join("\n"), code: 0 };
   }
   if (sub !== "init") return { out: "records takes init or status", code: 1 };
+  if (homeOrRoot(root, ctx.home)) return { out: `${root} is your home folder or a filesystem root: records are not kept there. Run records init from a project folder.`, code: 1 };
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const made = [];
   const kept = [];

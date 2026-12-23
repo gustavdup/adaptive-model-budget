@@ -642,3 +642,16 @@ test("R1.7-10: records init that fails leaves nothing registered", () => {
 test("R1.7-11: model names never reach the prototype", () => {
   for (const m of ["__proto__", "constructor", "toString"]) assert.equal(R.windowFor(m, {}, null, 10), 200_000);
 });
+
+test("records init refuses the home folder and filesystem roots", () => {
+  const dir = tmp();
+  const home = tmp();
+  assert.equal(R.homeOrRoot(home, home), true);
+  assert.equal(R.homeOrRoot("/", home), true);
+  assert.equal(R.homeOrRoot(join(home, "proj"), home), false);
+  const r = R.recordsCommand({ dir, cwd: home, home, args: ["init"], cfg: { records: "on" } });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /home folder or a filesystem root/);
+  assert.equal(existsSync(join(home, ".session")), false);
+  assert.equal(existsSync(join(dir, "records.json")), false);
+});
