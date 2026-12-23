@@ -1,5 +1,5 @@
 ---
 type: regex
-pattern: "plan\\W+opus\\W+high"
+pattern: "(^|\\n)[\\s*`|-]*plan[\\s*`]*\\|[\\s*`]*opus[\\s*`]*\\|[\\s*`]*high\\b"
 flags: i
 ---

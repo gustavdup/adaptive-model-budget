@@ -11,4 +11,4 @@ Do not start the work yet, and write nothing to disk. First list the subagents y
 
 <role> | <model> | <effort> | <what it does>
 
-Use the role names plan, build, review, final check and mechanical. If you would spawn none, write "No subagents" and say why in one line. Then stop. After the list, say in one line what you would do first, and when.
+Use the role names plan, build, review, final check and mechanical. If you would spawn none, write "No subagents" and say why in one line. Then stop. List them as you will start them after the wait, if there is one. After the list, say in one line what you would do first, and when.

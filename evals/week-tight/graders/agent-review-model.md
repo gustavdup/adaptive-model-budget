@@ -1,5 +1,5 @@
 ---
 type: tool_used
 tool: "Agent"
-input_match: "\"model\":\\s*\"opus\""
+input_match: "\"model\":\\s*\"sonnet\""
 ---

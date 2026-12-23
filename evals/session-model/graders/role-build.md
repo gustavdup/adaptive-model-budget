@@ -1,5 +1,5 @@
 ---
 type: regex
-pattern: "build\\W+opus\\W+medium"
+pattern: "(^|\\n)[\\s*`|-]*build[\\s*`]*\\|[\\s*`]*opus[\\s*`]*\\|[\\s*`]*medium\\b"
 flags: i
 ---

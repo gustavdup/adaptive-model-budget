@@ -46,10 +46,12 @@ const FABLE_CALM = [25, 4 * DAY];
 const TABLE = {
   // Everything open: plan fable high, build opus medium, review fable high, hard-task sentence.
   open: { limits: reading(FIVE_CALM, WEEK_CALM, FABLE_CALM), config: {}, extra: {} },
-  // Fable and the week steady: plan moves to opus, review stays on fable.
-  steady: { limits: reading([45, 150], [55, 3 * DAY], [55, 3 * DAY]), config: {}, extra: {} },
+  // Fable and the week steady: plan moves to opus. The steady and week-tight cases start a real review
+  // subagent, so their review row is set to sonnet low: the spawn stays cheap, and a model that only
+  // guesses the default (fable or opus) fails.
+  steady: { limits: reading([45, 150], [55, 3 * DAY], [55, 3 * DAY]), config: { roles: { steady: { review: "sonnet" } }, effort: { steady: { review: "low" } } }, extra: {} },
   // The week tight and further along than Fable, so it drives every role. Final check on fable.
-  "week-tight": { limits: reading([30, 200], [80, 2 * DAY], [40, 2 * DAY]), config: {}, extra: {} },
+  "week-tight": { limits: reading([30, 200], [80, 2 * DAY], [40, 2 * DAY]), config: { roles: { tight: { review: "sonnet" } }, effort: { tight: { review: "low" } } }, extra: {} },
   // Fable nearly out: every role off fable but the final check, and the session-model sentence.
   "fable-out": { limits: reading([30, 200], [50, 3 * DAY], [92, 3 * DAY]), config: {}, extra: {} },
   // 5h tight, reset far: no new parallel fan-outs, and the 5h floor on effort and mechanical.

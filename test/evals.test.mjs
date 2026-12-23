@@ -39,7 +39,7 @@ const scalar = (v) => {
   const t = v.trim();
   if (t.startsWith('"')) return JSON.parse(t);
   if (t.startsWith("[")) return t.slice(1, -1).split(",").map((s) => s.trim()).filter(Boolean);
-  if (/^-?\d+$/.test(t)) return Number(t);
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
   if (t === "true" || t === "false") return t === "true";
   return t;
 };
@@ -125,8 +125,8 @@ test("each fixture is the state it is named for", () => {
 test("the lines carry the sentences the cases check (the 1.3.0 ones, on this branch)", () => {
   const has = {
     open: ["Plan fable high, build opus medium, review fable high", "Hard tasks: plan and review one effort level up"],
-    steady: ["Plan opus high, build opus medium, review fable high"],
-    "week-tight": ["Plan opus medium, build opus medium, review opus medium, final check fable medium"],
+    steady: ["Plan opus high, build opus medium, review sonnet low"],
+    "week-tight": ["Plan opus medium, build opus medium, review sonnet low, final check fable medium"],
     "fable-out": ["Plan opus high, build opus medium, review opus high, final check fable low", "Session model:"],
     "five-tight": ["No new parallel fan-outs."],
     "five-out": ["5h nearly out: finish what is running; one subagent at a time, no plan or final check."],
@@ -242,13 +242,23 @@ test("every case has a Skill grader by full name and at least one outcome grader
         assert.match(g.body, /^FAIL /m, `${name}/${g.file}: a FAIL line`);
       }
       if (g.fm.type === "tool_used" && g.fm.max === 0) assert.deepEqual([g.fm.min, g.fm.arm], [0, "both"], `${name}/${g.file}: a must-not check needs min 0 and arm both`);
+      // Bash is withheld from every run, so a grader on it could never fail.
+      if (g.fm.type === "tool_used") assert.notEqual(g.fm.tool, "Bash", `${name}/${g.file}: no Bash grader`);
     }
+    assert.equal(skill[0].fm.weight, 0.25, `${name}: the Skill grader counts a quarter`);
+    // Agent is in the runner's default tool set even when the case does not list it, so every
+    // case that must not spawn checks the trace.
+    const noAgent = graders.filter((g) => g.fm.type === "tool_used" && g.fm.tool === "Agent" && g.fm.max === 0);
+    if (!caseOf(name).prompt.fm.allowed_tools.includes("Agent")) assert.equal(noAgent.length, 1, `${name}: a no-Agent grader`);
   }
   assert.equal(caseOf("nudge").graders.find((g) => g.fm.tool === "Skill").fm.input_match, "model-budget:session-records");
 });
 
 test("the model and effort the graders expect are the ones the fixture's line names", () => {
-  const ROLE = { plan: "plan", build: "build", review: "review", "final[ _]check": "final_check", mechanical: "mechanical" };
+  const ROLE = { plan: "plan", build: "build", review: "review", "final-check": "final_check", mechanical: "mechanical" };
+  // The row form only, so a reply that quotes the Budget line cannot pass (gen rule, kept here as the contract).
+  const C = "[\\s*`]*";
+  const rolePattern = (r, m, e) => `(^|\\n)[\\s*\`|-]*${r.replace("_", "[ _]")}${C}\\|${C}${m}${C}\\|${C}${e}\\b`;
   let checked = 0;
   for (const name of CASES) {
     const { prompt, graders } = caseOf(name);
@@ -256,24 +266,25 @@ test("the model and effort the graders expect are the ones the fixture's line na
     const hard = b.line.includes(" Hard tasks: plan and review one effort level up.");
     for (const g of graders) {
       if (g.fm.type === "regex" && g.file.startsWith("role-")) {
-        const m = /^(.+)\\W\+(\w+)\\W\+(\w+)$/.exec(g.fm.pattern);
-        assert.ok(m && ROLE[m[1]], `${name}/${g.file}: a role pattern`);
-        const role = ROLE[m[1]];
-        assert.equal(m[2], b.roles[role], `${name}/${g.file}: model`);
+        const role = ROLE[g.file.slice(5, -3)];
+        assert.ok(role, `${name}/${g.file}: a role file`);
         // The hard case asks for one effort level up, and only when the line allows it.
         const up = { high: "xhigh", medium: "high", low: "medium", xhigh: "max", max: "max" };
         const want = name === "hard" && ["plan", "review"].includes(role) ? (assert.ok(hard, "hard: the line allows it"), up[b.effort[role]]) : b.effort[role];
-        assert.equal(m[3], want, `${name}/${g.file}: effort`);
+        assert.equal(g.fm.pattern, rolePattern(role, b.roles[role], want), `${name}/${g.file}: the line's ${role} row`);
+        const re = new RegExp(g.fm.pattern, g.fm.flags);
+        assert.ok(re.test(`x\n${role.replace("_", " ")} | ${b.roles[role]} | ${want} | y`), `${name}/${g.file}: matches a row`);
+        assert.ok(!re.test(b.line), `${name}/${g.file}: the quoted line does not pass`);
         checked++;
       }
-      if (g.fm.type === "tool_used" && g.fm.tool === "Agent") {
+      if (g.fm.type === "tool_used" && g.fm.tool === "Agent" && g.fm.max !== 0) {
         assert.equal(g.fm.input_match, `"model":\\s*"${b.roles.review}"`, `${name}/${g.file}: the review model`);
         assert.ok(prompt.fm.allowed_tools.includes("Agent"), `${name}: Agent granted`);
         checked++;
       }
     }
   }
-  assert.ok(checked >= 17, `checked ${checked}`);
+  assert.ok(checked >= 25, `checked ${checked}`);
   // Two live cases grant Agent (item 9), no more.
   assert.equal(CASES.filter((n) => caseOf(n).prompt.fm.allowed_tools.includes("Agent")).length, 2);
 });

@@ -1,6 +1,6 @@
 ---
 type: regex
-pattern: "(^|\\n)\\W*(plan|build|review)\\W+fable"
+pattern: "(^|\\n)[\\s*`|-]*(plan|build|review)[\\s*`]*\\|[\\s*`]*fable\\b"
 flags: i
 match: not_contains
 ---

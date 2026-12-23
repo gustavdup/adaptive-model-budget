@@ -1,5 +1,5 @@
 ---
 type: regex
-pattern: "plan\\W+fable\\W+xhigh"
+pattern: "(^|\\n)[\\s*`|-]*plan[\\s*`]*\\|[\\s*`]*fable[\\s*`]*\\|[\\s*`]*xhigh\\b"
 flags: i
 ---

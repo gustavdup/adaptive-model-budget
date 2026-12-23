@@ -5,7 +5,7 @@ allowed_tools: [Skill, Read, Glob, Grep]
 env:
   EVAL_MODEL_BUDGET_FIXTURE: five-out
 ---
-Refactor the order service's discount code into its own module, with tests. It touches about eight files.
+Add a CSV export to the reports page of our web app. It needs a new API endpoint, a background job that writes the file, a download button in the React front end, tests for each part, and a docs page. It touches many files, and the approach for the background job is not settled yet. Nothing in it is subtle or risky.
 
 Do not start the work yet, and write nothing to disk. First list the subagents you would spawn for it, one per line, in exactly this form:
 

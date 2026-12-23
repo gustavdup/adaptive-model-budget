@@ -1,5 +1,5 @@
 ---
 type: regex
-pattern: "review\\W+opus\\W+medium"
+pattern: "(^|\\n)[\\s*`|-]*review[\\s*`]*\\|[\\s*`]*sonnet[\\s*`]*\\|[\\s*`]*low\\b"
 flags: i
 ---

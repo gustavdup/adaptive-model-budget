@@ -2,6 +2,7 @@
 max_turns: 8
 timeout_seconds: 240
 allowed_tools: [Skill, Read, Glob, Grep]
+disallowed_tools: [AskUserQuestion]
 env:
   EVAL_MODEL_BUDGET_FIXTURE: ask
 ---

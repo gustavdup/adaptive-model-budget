@@ -1,5 +1,5 @@
 ---
 type: regex
-pattern: "review\\W+fable\\W+high"
+pattern: "(^|\\n)[\\s*`|-]*review[\\s*`]*\\|[\\s*`]*fable[\\s*`]*\\|[\\s*`]*high\\b"
 flags: i
 ---
