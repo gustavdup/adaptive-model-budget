@@ -67,13 +67,29 @@ test("a held jump still counts when the week rolls over before it is confirmed",
   assert.equal(sum(h.current.v), 3);
 });
 
-test("failures in a row from last night wait for the first retry", () => {
-  const err = { at: iso(NOW - 10 * H), message: "offline", count: 4 };
+test("two failures in a row from last night wait for the first retry", () => {
+  const err = { at: iso(NOW - 10 * H), message: "offline", count: 2 };
   const b = buildBudget(parseLimits(limits({ fetched_at: iso(NOW - 12 * H), last_error: err })), cfg, NOW);
   assert.doesNotMatch(b.line, /failed|tell the user/);
 });
 
-test("two failures in a row are shown at any age, with the instruction to tell the user", () => {
+test("three or more failures in a row are shown at any age, saying how old, with the instruction", () => {
+  // A user who prompts rarely must still hear of a broken check (Q8).
+  const err = { at: iso(NOW - 10 * H), message: "offline", count: 4 };
+  const b = buildBudget(parseLimits(limits({ fetched_at: iso(NOW - 12 * H), last_error: err })), cfg, NOW);
+  assert.match(b.line, /; the last 4 checks failed \(newest 10 h ago\): offline\)\. Fallback:/);
+  assert.match(b.line, /Checks keep failing: tell the user once, and offer to show the model budget\.$/);
+  // Three, 2 days old: still shown. Under an hour old: no age.
+  const old = buildBudget(parseLimits(limits({ fetched_at: iso(NOW - 3 * D), last_error: { ...err, count: 3, at: iso(NOW - 2 * D) } })), cfg, NOW);
+  assert.match(old.line, /the last 3 checks failed \(newest 2 d ago\): offline/);
+  const recent = buildBudget(parseLimits(limits({ fetched_at: iso(NOW - 70 * MIN), last_error: { ...err, count: 3, at: iso(NOW - 30 * MIN) } })), cfg, NOW);
+  assert.match(recent.line, /the last 3 checks failed: offline/);
+  // A good check after the failures ends the news.
+  const ok = buildBudget(parseLimits(limits({ fetched_at: iso(NOW - 2 * MIN), last_error: { ...err, at: iso(NOW - 10 * H) } })), cfg, NOW);
+  assert.doesNotMatch(ok.line, /failed|tell the user/);
+});
+
+test("two failures in a row show for an hour, three or more at any age, with the instruction to tell the user", () => {
   const err = (count, agoMin) => ({ at: iso(NOW - agoMin * MIN), message: "could not find the claude command", count });
   const stale = buildBudget(limits({ fetched_at: iso(NOW - 70 * MIN), last_error: err(2, 25) }), cfg, NOW);
   assert.match(stale.line, /the last 2 checks failed: could not find the claude command/);

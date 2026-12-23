@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BLOCKS, emptyHistory, maxBlockUse } from "../skills/agent-budget/scripts/history.mjs";
 import {
-  BURST, DEFAULT_EFFORT, NEAR_RESET_MIN, SPARE_MARGIN, WINDOW_MIN, budgetWindow, buildBudget, burnBound, effortFor, fullConfig, leanFloor,
+  BURST, DEFAULT_EFFORT, FIT_LINE, NEAR_RESET_MIN, SENTENCES, SPARE_MARGIN, WINDOW_MIN, budgetWindow, buildBudget, burnBound, effortFor, fullConfig, leanFloor,
   pacedWindows, parseLimits, resolveConfig, rolesFor, spareWindows, windowsFromUsage,
 } from "../skills/agent-budget/scripts/core.mjs";
 import { OWN_FILES, agentHook, applySettings, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
@@ -402,6 +402,122 @@ test("every line stays within the cap, keeps its delegate sentence, and leaves r
     }
   }
   assert.equal(seen, 3 * 3 * 6 * 5 * 4);
+});
+
+/** Two good weeks of weekday use and a heavy Thursday so far, lined up with NOW and a week reset 4 days off. */
+function heavyHistory() {
+  const week = () => {
+    const v = new Array(BLOCKS).fill(0);
+    for (let day = 1; day <= 5; day++) for (const b of [2, 3, 4]) v[day * 6 + b] = 2;
+    return { v, c: new Array(BLOCKS).fill(1) };
+  };
+  const v = new Array(BLOCKS).fill(0);
+  v[4 * 6 + 1] = 8; // Thursday 04:00 to 08:00
+  v[4 * 6 + 2] = 8; // Thursday 08:00 to 12:00
+  return { ...emptyHistory(), weeks: [week(), week(), week()], current: { reset: iso(NOW + 4 * D * MIN), v, c: new Array(BLOCKS).fill(1) } };
+}
+
+test("1.4.0: every line with the new sentences stays within the cap and keeps what is never dropped", () => {
+  const PAUSE_ASK = /5h at \d+%: ask the user once: pause the subagents until \d+:\d\d, or let them run\?/;
+  const PAUSE_ON = /5h at \d+%: subagents must checkpoint and stop; start none\. Resume after \d+:\d\d\./;
+  const OTHERS = SENTENCES.others(99, 99);
+  const FANOUT = SENTENCES.fanout(12);
+  assert.equal(OTHERS.length, 38);
+  assert.equal(FANOUT.length, 27);
+  // Three failed checks (any age now), two settings problems, a final check in every mode.
+  const err = { at: iso(NOW - 2 * MIN), message: `could not find the claude command at /Users/someone/${"x".repeat(150)}/claude`, count: 3 };
+  const roles = { open: { final_check: "fable" }, steady: { final_check: "fable" } };
+  const configs = [];
+  for (const limit_auto_pause of ["ask", "on", "off"]) {
+    configs.push(resolveConfig({ colour: "blue", thresholds: { tight: 200 }, roles, records: "on", fanout: 12, limit_auto_pause }));
+    configs.push(resolveConfig({ colour: "blue", thresholds: { tight: 200 }, roles, records: "on", fanout: 12, limit_auto_pause, when_out: "wait", delegate: "always" }));
+  }
+  // The longest role text: every role sonnet medium, a final check in every mode (review finding R1.1-2).
+  const row = (v) => ({ plan: v, build: v, review: v, final_check: v, mechanical: v });
+  const all = (v) => Object.fromEntries(["open", "steady", "tight", "out", "exhausted"].map((m) => [m, row(v)]));
+  configs.push(resolveConfig({ colour: "blue", thresholds: { tight: 200 }, roles: all("sonnet"), effort: all("medium"), records: "on", fanout: 12 }));
+  const rich = { others: { sessions: 99, agents: 99 }, context: { used: 68, due: true }, slotsFor: () => 12 };
+  const extras = [
+    {},
+    { ...rich, pause: { flagged: true, used: 96, wake: "16:29", answer: null, resumeDue: false } },
+    { ...rich, pause: { flagged: true, used: 96, wake: "16:29", answer: "yes", resumeDue: false } },
+    { ...rich, pause: { flagged: true, used: 96, wake: "16:29", answer: "no", resumeDue: true } },
+    { ...rich, pause: { flagged: false, used: 0, wake: "16:29", answer: null, resumeDue: true } },
+  ];
+  const seen = { cells: 0, paceNote: 0, stripped: 0, heavy: 0, ask: 0, on: 0, reached: 0, resume: 0, others: 0, fanout: 0, nudge: 0, whenOut: 0 };
+  const heavy = heavyHistory();
+  for (const config of configs) {
+    for (const age of [1, 20, 70]) {
+      // 5h: open, tight by pace, 96 % far from and near its reset, reached.
+      for (const five of [win(20, 3 * H), win(70, 2 * H), win(80, 4 * H + 24), win(96, 4 * H + 24), win(96, 6), win(100, 3 * H)]) {
+        // The week: open, tight by pace, out, reached. Fable: tight by pace, out, none.
+        for (const week of [win(20, 4 * D), win(60, 4 * D), win(93, 4 * D), win(99, 4 * D), win(100, 2 * D)]) {
+          for (const fable of [win(62, 4 * D), win(92, 4 * D), win(100, 4 * D), null]) {
+            for (const history of [null, heavy]) {
+              const l = limits({ fetched_at: iso(NOW - age * MIN), fable_fetched_at: iso(NOW - age * MIN), five_hour: five, seven_day: week, fable, last_error: age > 1 ? err : null });
+              // The line as 1.3.0 gave it, to know what must stay.
+              const before = buildBudget(l, { ...config, limit_auto_pause: "off" }, NOW, history).line;
+              for (const extra of extras) {
+                const b = buildBudget(l, config, NOW, history, extra);
+                const t = b.line;
+                seen.cells++;
+                assert.ok(t.length <= FIT_LINE, `${t.length}: ${t}`);
+                assert.ok(`Budget update: ${t.replace(/^Budget: /, "")}`.length <= 600, "the agent hook form fits");
+                assert.doesNotMatch(t, /…$/, t);
+                assert.match(t, /tell the user once, and offer to show the model budget\.$/, t);
+                if (five.used < 100) assert.match(t, /(Medium and large tasks: review in a subagent|Every task: plan)/, t);
+                if ([b.five_hour, b.seven_day, b.fable].some((w) => w && w.pace !== null && w.mode !== w.used_mode && !w.spare)) {
+                  seen.paceNote++;
+                  if (!/on pace for/.test(t)) {
+                    seen.stripped++;
+                    // The pace strip is the last step: everything droppable went first.
+                    assert.doesNotMatch(t, /other session|Parallel agents|Hard tasks|Session model|Heavy day|checks failed|Context 68%/, t);
+                    assert.match(t, /(large: plan first|Every task: plan first, then)/, t);
+                  }
+                }
+                if (b.day?.kind === "heavy") seen.heavy++;
+                // The pause sentence: 96 % far from the reset, flagged, not off and no stored no.
+                const p = extra.pause;
+                const pausing = five.used === 96 && Date.parse(five.resets_at) - NOW > NEAR_RESET_MIN * MIN && p?.flagged && config.limit_auto_pause !== "off" && p.answer !== "no";
+                const wantOn = pausing && (config.limit_auto_pause === "on" || p.answer === "yes");
+                if (pausing && !wantOn) { assert.match(t, PAUSE_ASK, t); seen.ask++; }
+                else assert.doesNotMatch(t, PAUSE_ASK, t);
+                if (wantOn) { assert.match(t, PAUSE_ON, t); seen.on++; }
+                else assert.doesNotMatch(t, PAUSE_ON, t);
+                if (five.used === 100) {
+                  assert.match(t, /5h limit reached/);
+                  seen.reached++;
+                }
+                // Without a pause sentence, the 5h advice and the when_out sentence are as before.
+                for (const keep of ["5h nearly out", "No new parallel fan-outs", "5h limit reached", "Before a large task, ask the user once", "Do not start a large task"]) {
+                  if (before.includes(keep) && !pausing) assert.ok(t.includes(keep), `${keep} lost: ${t}`);
+                }
+                if (pausing) assert.doesNotMatch(t, /Before a large task|Do not start a large task/, t);
+                if (/Before a large task|Do not start a large task/.test(t)) seen.whenOut++;
+                // Left out while the 5h limit is tight or worse (thresholds are the defaults here; 70 % is
+                // tight by pace on a fresh line only).
+                if (p?.resumeDue && five.used < 70) {
+                  assert.ok(t.includes(SENTENCES.resume()), t);
+                  assert.equal(b.said.resume, true);
+                  seen.resume++;
+                }
+                else if (p?.resumeDue && five.used >= 75) assert.equal(b.said.resume, false);
+                assert.equal(b.said.resume, t.includes(SENTENCES.resume()));
+                assert.equal(b.said.nudge, t.includes(" Context 68%: update the session record now."));
+                if (b.said.nudge) seen.nudge++;
+                if (t.includes(OTHERS)) seen.others++;
+                if (t.includes(FANOUT)) seen.fanout++;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(seen.cells, 7 * 3 * 6 * 5 * 4 * 2 * extras.length);
+  // The sweep reaches every case it is meant to prove.
+  for (const [k, n] of Object.entries(seen)) assert.ok(n > 0, `${k} never seen`);
+  assert.ok(seen.stripped > 0 && seen.stripped < seen.paceNote, "pace notes are stripped only when needed");
 });
 
 // ---------- the agent hook ----------
