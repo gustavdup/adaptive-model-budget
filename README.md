@@ -5,7 +5,7 @@
 While you have plenty left, Fable plans and reviews and Opus builds. As your limits fill up, it moves work to cheaper models and lower effort. It also watches how fast you are using each limit for the time left before it resets. You get a line like this on every prompt, and Claude follows it:
 
 ```
-Budget: 5h 20% open (resets in 2h) · week 10% open (resets in 4d4h) · Fable 10% open. Plan fable high, build opus medium, review fable high, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first. Hard tasks: plan and review one effort level up.
+Budget: 5h 20% open (resets in 2h) · week 10% open (resets in 4d4h) · Fable 10% open. Plan fable high, build opus medium, review fable high, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first. Parallel agents: up to 3. Hard tasks: plan and review one effort level up.
 ```
 
 Each role gets a model and an effort level for its subagents.
@@ -14,8 +14,9 @@ Each role gets a model and an effort level for its subagents.
 
 ## What you need
 
-- Claude Code, signed in with a Claude subscription. An API key login has no plan limits to read. Version 1.4.0 was tested on Claude Code 2.1.301.
+- Claude Code, signed in with a Claude subscription. An API key login has no plan limits to read. Version 1.4.0 was tested on Claude Code 2.1.301. On older versions the hooks may not run.
 - Node 18 or later. Check with `node --version`. The hooks start `node` directly, with no shell, so `node` must be on the PATH that Claude Code itself starts with. If you start Claude Code from a desktop app and `node` only comes from nvm in your shell profile, the hooks cannot start. On Windows, `node` must be a real `node.exe`, not a `.cmd` shim.
+- Without `node` on that PATH, every hook fails quietly. Claude Code goes on as normal, but there is no line and no pause, and nothing tells you. `/model-budget:budget-doctor` shows it: the hooks have never run.
 - macOS, Linux or Windows. The tests run on all three. On Windows there is no background job (see [Background job](#background-job-optional-off-by-default)), and file modes mean little.
 
 ## Install (2 minutes)
@@ -68,7 +69,7 @@ The budget is advice to Claude, not a lock. Just say what you want:
 
 Two things your words cannot change. A limit that is reached is reached: Claude then moves that role to the next model down and says so. And the budget only steers subagents: the model of your main session is always your own choice (`/model`).
 
-To switch it off, run `config set enabled=off`, or ask Claude to "turn the model budget off for good". The line then says the budget is off, Claude picks models as it normally would, and no usage checks run. `config set enabled=on` turns it back on. Your settings and history are kept. To remove it altogether, uninstall the plugin (see [Uninstall](#uninstall)).
+To switch it off, run `config set enabled=off`, or ask Claude to "turn the model budget off for good". The line then says the budget is off, Claude picks models as it normally would, and no usage checks run, not even from the background job. `config set enabled=on` turns it back on. Your settings and history are kept. To remove it altogether, uninstall the plugin (see [Uninstall](#uninstall)).
 
 ## How it decides
 
@@ -107,10 +108,15 @@ The line shows each window's percent used, its mode, and the time until it reset
 **Your own rhythm.** The budget keeps a small record of when in the week you use your plan, in 4-hour blocks, in `~/.config/model-budget/history.json`. After 2 full weeks, the weekly and Fable pace follow your rhythm instead of a straight line. For example, if you work weekdays, Fable at 35 % on Friday evening looks like 147 % on a straight line, so Fable would stop planning. Your rhythm knows the weekend is quiet: about 93 %, so Fable keeps planning. The weekly bar for tightening then drops to 110 %.
 
 - It uses the median of the last 6 weeks for each block. One odd week barely moves it, and a lasting change takes over in 3 or 4 weeks.
-- **Heavy and quiet days.** It compares today's use so far with your usual by this time of day. When today is well outside your usual range for this time of day (at least 3 points, and at least half as much again), the line says so, for example `Heavy day: 12 points of the week used today, usually 4 by now.` The rest of today then counts as heavier (or lighter) in the pace.
+- **Heavy and quiet days.** It compares today's use so far with your usual by this time of day. When today is well outside your usual range for this time of day (at least 3 points, and at least half as much again), the line says so.
+  - For example: `Heavy day: 12 points of the week used today, usually 4 by now.`
+  - The rest of today then counts as heavier (or lighter) in the pace.
 - The 5-hour window always uses a straight line.
 - **Odd answers.** A sudden drop of more than 2 points, or a jump of more than 10, waits for the next reading before it counts. If the next one agrees, it was real: the count goes on from the new %, and a drop with a new reset time starts a new week. If not, it was an odd answer and is dropped. The line also keeps the last % for one reading after a sudden drop, so one odd answer never loosens the models.
-- **After a plan change.** Older weeks are not rescaled to a new plan. A confirmed drop to 80 % or less of the last reading in the same week (for example after an upgrade) marks the week as dropped, and the heavy and quiet day check pauses for the rest of that week. Two known costs, both on the safe side: for a few weeks after an upgrade, days may read as quiet (most of all when the upgrade also moved the weekly reset), and "enough left" seldom shows, because your biggest block on record still comes from the old plan. To start a clean record, delete `~/.config/model-budget/history.json`.
+- **After a plan change.** Older weeks are not rescaled to a new plan. A confirmed drop to 80 % or less of the last reading in the same week (for example after an upgrade) marks the week as dropped, and the heavy and quiet day check pauses for the rest of that week. Two known costs, both on the safe side:
+  - For a few weeks after an upgrade, days may read as quiet, most of all when the upgrade also moved the weekly reset.
+  - "Enough left" seldom shows, because your biggest block on record still comes from the old plan.
+- **A clean record.** To start one, delete `~/.config/model-budget/history.json`.
 - The record only grows while Claude Code runs (or with the background job on). It never leaves your machine.
 - **From day one, optionally.** With `config set transcripts=on`, a background check once a day learns your rhythm from Claude Code's own transcripts on this machine, until there are 2 weeks of readings. It reads only the time, token counts and model id of each reply, never any text, weighs each reply by its API-equivalent price, and stores only 42 numbers. It is off unless you turn it on. The same switch also turns on agent cost and other sessions' spend rates (see [Fan-out](#fan-out-parallel-subagents) and [Other sessions on this machine](#other-sessions-on-this-machine)).
 
@@ -149,7 +155,7 @@ The effort only applies to subagents. The effort of your main session stays your
 
 If a task turns out bigger or harder than it looked, Claude switches to the bigger flow from there.
 
-**Claude decides, and asks only once.** Claude follows the line without asking you about models or cost. The one exception is a large task while the 5-hour or weekly limit is nearly out (the 5-hour one only with its reset more than 20 minutes off). You choose what happens then with `when_out`:
+**Claude decides, and asks only once.** Claude follows the line without asking you about models or cost. There are two exceptions: the pause question (see [Pause near the 5-hour limit](#pause-near-the-5-hour-limit)), and a large task while the 5-hour or weekly limit is nearly out (the 5-hour one only with its reset more than 20 minutes off). For the second, you choose what happens with `when_out`:
 
 - `ask` (the default): one question. Go on lean, or wait for the reset?
 - `lean`: go on with the lean models and effort, and say so in one line.
@@ -176,7 +182,7 @@ When there is room, the line says how many subagents may run at once, for exampl
 - The sentence shows only with a fresh reading, the 5-hour and weekly limits both open or steady, and no 5-hour advice on the line. A wide fan-out also burns the weekly limit, so it stops once the week is tight.
 - `fanout` (1 to 12, default 6) is the most at once **on this machine**. Agents running in your other Claude Code sessions here count against it. `config set fanout=1` turns fan-out off.
 - Until the budget has measured your own costs, it uses fixed numbers: 3 while the 5-hour limit is open, 2 while it is steady, less the agents running in other sessions.
-- **Measured cost (only with `transcripts=on`).** When a subagent finishes, the plugin reads that agent's transcript for model ids and token counts, and prices them in API-equivalent US dollars. It keeps a few numbers per kind (model and role, such as `opus/build`). Over time it also learns how many points of your 5-hour limit a dollar buys. Once that is stable, the number on the line comes from what is left before the reset and what a build agent costs. Ask Claude to "show agent cost", or run `cost`, to see the table.
+- **Measured cost (only with `transcripts=on`).** When a subagent finishes, the plugin reads that agent's transcript for model ids and token counts, and prices them in API-equivalent US dollars. It keeps a few numbers per kind (model and role, such as `opus/build`). Over time it also learns how many points of your 5-hour limit a dollar uses. Once that is stable, the number on the line comes from what is left before the reset and what a build agent costs. Ask Claude to "show agent cost", or run `cost`, to see the table.
 - It is always an estimate, so the line says "up to".
 
 ## Checkpoints
@@ -193,7 +199,7 @@ The checkpoint folder:
 
 - **Outside a git repo:** `~/.config/model-budget/progress/<folder name>-<short hash>/`. Folders untouched for 30 days are removed.
 
-Claude Code may refuse file writes by a subagent that are not pre-approved, for example in headless runs. When an agent reports that its checkpoint write was refused, Claude writes the progress lines for it. For folders outside a repo, `/model-budget:budget-setup` can add one narrow allow rule to your Claude Code user settings, on your yes: `Read` and `Edit` on `~/.config/model-budget/progress/**`, and nothing else.
+Claude Code may refuse file writes by a subagent that are not pre-approved, for example in headless runs. When an agent reports that its checkpoint write was refused, Claude writes the progress lines for it. For folders outside a repo, `/model-budget:budget-setup` can add two narrow allow entries to your Claude Code user settings, on your yes: `Read` and `Edit` on `~/.config/model-budget/progress/**`, and nothing else.
 
 ## Pause near the 5-hour limit
 
@@ -205,10 +211,10 @@ Near the 5-hour limit, running subagents can stop cleanly at a checkpoint and wa
 
 How it works:
 
-- It starts at `limit_auto_pause_at` (80 to 99, default 95) or the `out` threshold, whichever is higher. It needs two readings at that level (or one close to the last), so one odd answer never pauses anything.
+- It starts at `limit_auto_pause_at` (80 to 99, default 95) or the `out` threshold, whichever is higher. It needs two readings at that level (or one, when the reading before it was within 10 points of the level), so one odd answer never pauses anything.
 - No pause starts within 20 minutes of the reset. Then the wait is short anyway.
-- A hook on tool calls (the gate) refuses tool calls inside subagents, with a reason that tells the agent to write its checkpoint. The agent then has 6 more calls or 3 minutes, whichever ends first, to save and report. It also finds a `PAUSE` file in its checkpoint folder. Your main session is never paused.
-- Your answer counts for this 5-hour window. A no wins even with `limit_auto_pause=on`. Saying "ignore the budget" answers no.
+- A hook (the gate) refuses a subagent's next command or file change (the Bash, Edit, Write, MultiEdit and NotebookEdit tools), with a reason that tells the agent to write its checkpoint. The agent then has 6 more such calls or 3 minutes, whichever ends first, to save and report. It also finds a `PAUSE` file in its checkpoint folder. Reads and searches are not refused, so an agent that only reads runs on until it is done. Your main session is never paused.
+- Your answer counts for this 5-hour window. A no wins even with `limit_auto_pause=on`. Saying "ignore the budget" answers no to the question. A pause that is already on stays until you tell Claude to end it.
 - With no pause, Claude Code's own wait at the limit and the checkpoints still cover the work.
 
 ## Resume after the reset
@@ -217,10 +223,12 @@ Paused or stopped agents come back in one of these ways, whichever comes first:
 
 1. Claude Code's own continue after the limit resets, when the limit was reached.
 2. A one-shot wake-up that Claude sets at the time on the line (the reset plus a few minutes), if the session has that tool. It fires only while the session is open and idle.
-3. On your next prompt, the line says `5h limit has reset: resume the paused agents from their progress files.` This stays up for up to 7 days, once per project.
-4. When a session starts, the plugin counts checkpoints changed in the last 7 days that end without `DONE` or `STOPPED` in this project's checkpoint folder and tells Claude, for example `2 unfinished agent checkpoints in <folder>: ...`.
+3. On your next prompt, the line says `5h limit has reset: resume the paused agents from their progress files.` It is said once per project. It stays due for up to 7 days, and waits while the 5-hour limit is tight or worse.
+4. When a session starts, the plugin counts checkpoints changed in the last 7 days that end without `DONE` or `STOPPED` in this project's checkpoint folder and tells Claude, for example `2 unfinished agent checkpoints in <folder>: ...`. Not in a repo that tracks its own `.session/` files.
 
 Claude then starts a fresh agent for each unfinished checkpoint, with a resume brief: read the progress and notes files, go on from the last `next:` line, and redo nothing. The `PAUSE` files are removed after the reset.
+
+A new session waits before it takes over another session's checkpoints: until that session is gone and the files have been still for 2 hours. Tell Claude to resume them if you do not want to wait.
 
 ## Session records (optional, off by default)
 
@@ -229,12 +237,12 @@ Long sessions get compacted, and details get lost. Session records keep the impo
 - Turn them on with `config set records=on`, then register a project with `records init` (setup does both for you). That makes `.session/` at the project root with `RESUME.md`, `session-state.md` and `decisions.md`. Files that exist are never overwritten. In a git repo `.session/` goes into `.git/info/exclude`.
 - Only registered projects are read. Record files that are tracked by git (for example ones a cloned repo ships) are never read back to Claude.
 - About 10 points before Claude Code compacts, the line says for example `Context 68%: update the session record now.` Claude then updates the files.
-- Before a compaction, the plugin adds a line to `session-state.md` and tells Claude what the summary must keep. After it, the plugin gives Claude back a short part of the records, at most about 1,800 characters, and points to the full files.
+- Before a compaction, the plugin adds a line to `session-state.md` and tells Claude what the summary must keep. After it, the plugin gives Claude back a short part of the records, at most about 8,000 characters, and points to the full files. Each session start in a registered project also names the records folder.
 - **Early compaction.** Setup can add `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75` to one project's `.claude/settings.local.json`, on your yes. Claude Code should then compact at about 75 % of the context instead of near the end. It is a Claude Code setting that the plugin cannot check, and it applies to that project only. The plugin never writes it to your user settings.
 
 ## Other sessions on this machine
 
-Two sessions on one machine used to size their fan-out as if each were alone. Now each hook run leaves a small heartbeat in `~/.config/model-budget/sessions.json`: which sessions are active, and which subagents they are running. This is on whenever the budget is on.
+Sessions on one machine share the same limits. So each hook run leaves a small heartbeat in `~/.config/model-budget/sessions.json`: which sessions are active, and which subagents they are running. This is on whenever the budget is on.
 
 - A session counts as active when it was seen in the last 15 minutes, or while it runs a subagent. An agent whose stop was never seen (a crash, a killed session) is dropped 120 minutes after its start.
 - The line notes other active sessions, for example `2 other sessions, 3 agents running.` With that note and no `Parallel agents` sentence, Claude runs one subagent at a time.
@@ -322,7 +330,7 @@ Copy `skills/agent-budget` to `~/.claude/skills/agent-budget`. There is no hook 
 2. Run `/plugin uninstall model-budget`.
 3. Optionally, run `/plugin marketplace remove model-budget-marketplace`.
 
-Some things live outside `~/.config/model-budget`, and uninstall keeps them. Remove them by hand if you want: the allow rule for the progress folder in your Claude Code user settings, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in a project's `.claude/settings.local.json`, the `.session/` line in a repo's `.git/info/exclude`, and the `.session/` folders in your projects.
+Some things live outside `~/.config/model-budget`, and uninstall keeps them. Remove them by hand if you want: the two allow entries for the checkpoint folder in your Claude Code user settings, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in a project's `.claude/settings.local.json`, the `.session/` line in a repo's `.git/info/exclude`, and the `.session/` folders in your projects.
 
 ## Privacy and safety
 
@@ -331,6 +339,7 @@ Some things live outside `~/.config/model-budget`, and uninstall keeps them. Rem
 - **No telemetry.** Nothing is sent anywhere else. The plugin never reads, prints or stores a token.
 - **Only the three limit figures are kept,** in `~/.config/model-budget/limits.json`, plus the weekly % per 4-hour block in `history.json`. The folder is mode 0700 and the files are 0600 (on Windows these modes mean little).
 - **The session heartbeat holds hashes and times only.** `sessions.json` keeps a short hash of each session, its project and its agents, plus times. Never a path, a raw id, a name or any text. It stays under 16 KB, and uninstall removes it.
+- **Three files hold folder paths.** `records.json` (the projects you registered), `grace.json` (the projects and `PAUSE` files of paused agents) and `seen.json` (the scripts folder). They never leave your machine, and uninstall removes them.
 - **Transcripts are only read if you turn it on** (`transcripts=on`, off by default). Then the plugin reads only the time, token counts and model id of each reply in Claude Code's transcripts (`~/.claude/projects`, or under `CLAUDE_CONFIG_DIR`). It never keeps, prints or sends any message text. It reads them for three things:
   - Once a day, until there are 2 weeks of readings: the transcripts of the last 35 days, to learn your weekly rhythm. It keeps only the share of use in each 4-hour block of the week.
   - After a subagent finishes: that agent's transcript, for its cost.
@@ -342,9 +351,9 @@ Some things live outside `~/.config/model-budget`, and uninstall keeps them. Rem
 
 ## Troubleshooting
 
-Start with `/model-budget:budget-doctor`. It checks Node, the `claude` command, when each hook last ran, the versions, the job, the last reading and failed checks, locks, file modes, your settings, the pause, records, cost data, the price table and other sessions. Each line says `ok`, `warn` or `fail`, with a fix. `doctor` is read-only: no network, and it changes no file. `doctor --check` also runs one live usage check, stores the reading like any other check, and reports the three percentages.
+Start with `/model-budget:budget-doctor`. It checks Node, the platform, the `claude` command, when each hook last ran, the versions, the job, the last reading and failed checks, locks, file modes, your settings, the pause, records, cost data, the price table and other sessions. Each line says `ok`, `warn` or `fail`, with a fix. `doctor` is read-only: no network, and it changes no file. `doctor --check` also runs one live usage check, stores the reading like any other check, and reports the three percentages.
 
-- **The hooks never run, or report an error on every prompt**: `node` is not on the PATH that Claude Code starts with. This happens most when Claude Code starts from a desktop app and `node` comes from nvm in your shell profile. Install Node so it is on the system PATH, or start Claude Code from a terminal. On Windows, check that `node.exe` itself is on the PATH, not only a `node.cmd` shim.
+- **The hooks never run, or report an error on every prompt**: `node` is not on the PATH that Claude Code starts with. This happens most when Claude Code starts from a desktop app and `node` comes from nvm in your shell profile. Until it is fixed, the pause does nothing either. `doctor` then says the hooks have never run. Install Node so it is on the system PATH, or start Claude Code from a terminal. On Windows, check that `node.exe` itself is on the PATH, not only a `node.cmd` shim.
 - **"could not find the claude command"**: set `MODEL_BUDGET_CLAUDE` to the full path from `which claude` (on Windows, `where claude`). Put it in your shell profile (for example `export MODEL_BUDGET_CLAUDE=/path/to/claude` in `~/.zshrc`) or in the `env` section of `~/.claude/settings.json`. Then restart Claude Code.
 - **Your plan has no Fable limit**: the line shows `Fable n/a` and uses the steady row. If you can't use Fable at all, run `config set all.plan=opus all.review=opus all.final_check=none`.
 - **"no plan limits for this login"**: you are signed in with an API key. Sign in with your subscription (`/login`).
