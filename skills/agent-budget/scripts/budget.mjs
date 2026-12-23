@@ -43,7 +43,7 @@ const SELF = fileURLToPath(import.meta.url);
 export const OWN_FILES = [
   "config.json", "limits.json", "budget.json", "history.json", "agent-hook.json", "refresh.lock", "run.log", "bin",
   // 1.4.0
-  "agents.log", "costs.json", "pause.json", "grace.json", "records.json", "seen.json", "sessions.json", "sessions.lock", "empty-mcp.json", "progress",
+  "agents.log", "costs.json", "pause.json", "grace.json", "records.json", "seen.json", "sessions.json", "sessions.lock", "grace.lock", "empty-mcp.json", "progress",
 ];
 /** The agent hook gives the same news again only after this long, so a fan-out does not repeat it. */
 const HOOK_REPEAT_MS = 10 * 60_000;

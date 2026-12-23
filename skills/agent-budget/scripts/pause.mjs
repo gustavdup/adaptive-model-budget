@@ -3,13 +3,17 @@
 // pause.json holds the pause flag and the user's answer for one 5h window. Only `refresh` (onRefresh)
 // and `pause on` / `pause off` write it, all under refresh.lock. The gate never writes it.
 // grace.json holds what the gate did: the agents it denied (with their grace calls), the PAUSE files it
-// wrote and the project roots they are in. The gate, the hook and `pause off` write it. A lost write
-// costs at most one more grace call or one repeated resume sentence.
+// wrote and the project roots they are in. The gate, the hook and `pause off` write it. The gate's
+// read-merge-write runs under grace.lock (wait 200 ms, stale at 2 s, as sessions.lock). When the lock
+// cannot be had it writes anyway: a lost entry then gives that agent its grace calls again.
 //
 // The gate's slow path lives here (gateRun), so tests can drive it. gate.mjs is a thin entry.
 import { closeSync, mkdirSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { NEAR_RESET_MIN, VERSION, pauseLevel, parseLimits, resolveConfig, sameReset } from "./core.mjs";
+import { releaseLock as releaseWaitLock, takeLock as takeWaitLock } from "./sessions.mjs";
+/** How long the gate waits for grace.lock before it writes without it. */
+const GRACE_LOCK_WAIT_MS = 200;
 import { lockHeld, projectRoot, projectSlug, progressDir, readJson, releaseLock, renameRetry, shortHash, stampSeen, takeLock, writeAtomic } from "./files.mjs";
 
 /**
@@ -332,34 +336,22 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
   }
   afterRead?.();
 
-  // Read again just before the write, so a parallel agent's entry is kept (read-merge-write).
-  const fresh = readGrace(dir);
-  const sameWin = fresh.window !== null && sameReset(fresh.window, d.grace.window);
-  const g = sameWin ? { ...fresh, agents: { ...fresh.agents } } : { ...emptyGrace(d.grace.window, fresh.refreshAt) };
-  // A new window: PAUSE files left from the last one are no longer ours to keep.
-  if (!sameWin && fresh.pauseFiles.length) removePauseFiles(fresh.pauseFiles);
-  const key = agentKey(input.agent_id);
-  g.agents[key] = d.grace.agents[key];
+  // Read again just before the write, so a parallel agent's entry is kept (read-merge-write), under
+  // grace.lock so agents at the gate together do not lose each other's entries.
+  const lock = join(dir, "grace.lock");
+  const held = takeWaitLock(lock, GRACE_LOCK_WAIT_MS);
   let pauseFile = null;
-  if (d.first) {
-    const at = typeof input.cwd === "string" && input.cwd ? input.cwd : cwd;
-    if (at) {
-      try {
-        pauseFile = join(progressDir(at, dir), "PAUSE");
-        g.pauseFiles = uniq([...g.pauseFiles, pauseFile], isPauseFile);
-        g.roots = uniq([...g.roots, rootOf(at)].filter(Boolean), isRoot);
-      } catch {
-        pauseFile = null;
-      }
-    }
+  try {
+    pauseFile = mergeGrace(dir, d, input, cwd);
+  } finally {
+    if (held) releaseWaitLock(lock, held);
   }
-  // grace.json first, so the PAUSE file is listed before it exists.
-  writeGrace(dir, g);
   if (pauseFile) {
     try {
       writeText(pauseFile, PAUSE_TEXT(state.wake));
     } catch {}
   }
+
 
   // `pause off` may have come in since the first read: then take back what was written, and allow.
   const now = pauseState(readPause(dir), limits, loadCfg(dir), nowMs);
@@ -383,6 +375,33 @@ export async function onRefresh(ctx) {
   const cur = readPause(ctx.dir);
   const next = pauseWindows(cur, ctx.limits, ctx.cfg, ctx.prev);
   if (JSON.stringify(next) !== JSON.stringify(cur)) writeAtomic(path, next);
+}
+
+/** The gate's merge into grace.json (under grace.lock when it was had). Returns the PAUSE file to write, or null. */
+function mergeGrace(dir, d, input, cwd) {
+  const fresh = readGrace(dir);
+  let pauseFile = null;
+  const sameWin = fresh.window !== null && sameReset(fresh.window, d.grace.window);
+  const g = sameWin ? { ...fresh, agents: { ...fresh.agents } } : { ...emptyGrace(d.grace.window, fresh.refreshAt) };
+  // A new window: PAUSE files left from the last one are no longer ours to keep.
+  if (!sameWin && fresh.pauseFiles.length) removePauseFiles(fresh.pauseFiles);
+  const key = agentKey(input.agent_id);
+  g.agents[key] = d.grace.agents[key];
+  if (d.first) {
+    const at = typeof input.cwd === "string" && input.cwd ? input.cwd : cwd;
+    if (at) {
+      try {
+        pauseFile = join(progressDir(at, dir), "PAUSE");
+        g.pauseFiles = uniq([...g.pauseFiles, pauseFile], isPauseFile);
+        g.roots = uniq([...g.roots, rootOf(at)].filter(Boolean), isRoot);
+      } catch {
+        pauseFile = null;
+      }
+    }
+  }
+  // grace.json first, so the PAUSE file is listed before it exists.
+  writeGrace(dir, g);
+  return pauseFile;
 }
 
 /** The project root for a folder, symlinks resolved, so the gate's and the hook's roots compare equal. */

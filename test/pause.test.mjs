@@ -3,7 +3,7 @@
 // also driven in process, with a fake background refresh.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -638,4 +638,29 @@ test("the gate's race branch keeps nothing of the cancelled pause", () => {
   gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW, afterRead: () => writeAtomic(join(dir, "pause.json"), flaggedPause("no")) });
   const g = readJ(join(dir, "grace.json"));
   assert.deepEqual([g.window, g.agents, g.roots, g.pauseFiles], [null, {}, [], []]);
+});
+
+test("twelve subagents at the gate together: every grace entry is kept (grace.lock, W3.3 m1)", async () => {
+  const dir = realpathSync(tempDir());
+  const repo = realpathSync(tempDir());
+  mkdirSync(join(repo, ".git"));
+  const now = Date.now();
+  const reset = new Date(now + 2 * 3_600_000).toISOString();
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ limit_auto_pause: "on" }));
+  writeFileSync(join(dir, "limits.json"), JSON.stringify({ version: 1, fetched_at: new Date(now).toISOString(), five_hour: { used: 96, resets_at: reset }, seven_day: { used: 30, resets_at: new Date(now + 3 * 86_400_000).toISOString() }, fable: null, last_error: null }));
+  writeFileSync(join(dir, "pause.json"), JSON.stringify({ v: 1, window: reset, highReads: 2, flagged: true, answer: null }));
+  const run = (id) =>
+    new Promise((res) => {
+      const c = spawn(process.execPath, [GATE], { env: safeEnv(dir), stdio: ["pipe", "pipe", "ignore"] });
+      let out = "";
+      c.stdout.on("data", (d) => (out += d));
+      c.on("close", (code) => res({ code, out }));
+      c.stdin.end(JSON.stringify({ agent_id: id, cwd: repo, tool_name: "Bash" }));
+    });
+  const ids = Array.from({ length: 12 }, (_, i) => `agent${i}`);
+  const rs = await Promise.all(ids.map(run));
+  assert.ok(rs.every((r) => r.code === 0 && /"deny"/.test(r.out)), "each first call is denied (R1)");
+  const g = JSON.parse(readFileSync(join(dir, "grace.json"), "utf8"));
+  assert.equal(Object.keys(g.agents).length, 12);
+  assert.equal(existsSync(join(dir, "grace.lock")), false, "the lock is released");
 });
