@@ -138,6 +138,19 @@ test("joinAgentLog joins kind and cost in either order", () => {
   }
 });
 
+test("joinAgentLog keeps done lines for 3 days, the newest 30, so a continued agent counts only its increase (W3.3 m12)", () => {
+  const now = T0;
+  const done = (id, ageS) => ({ t: S(now) - ageS, e: "done", id, role: "build", usd: 1, tok: 10, end: S(now) - ageS });
+  const r = joinAgentLog([done("d7h", 7 * 3600), done("d4d", 4 * 86_400), ...Array.from({ length: 35 }, (_, i) => done(`n${i}`, 8 * 3600 + i))], now);
+  const ids = r.keep.map((l) => l.id);
+  assert.ok(ids.includes("d7h"), "a done line 7 hours old is kept");
+  assert.ok(!ids.includes("d4d"), "one 4 days old is not");
+  assert.equal(ids.length, 30);
+  // A continued agent's cost 7 hours later still joins with its role, as an increase.
+  const c = joinAgentLog([done("d7h", 7 * 3600), { t: S(now) - 60, e: "cost", id: "d7h", model: "opus", usd: 0.5, min: 2, tok: 5 }], now);
+  assert.deepEqual(c.joined.map((j) => [j.id, j.role]), [["d7h", "build"]]);
+});
+
 test("joinAgentLog keeps unjoined lines under 6 hours, joins a lone cost as any after 30 minutes", () => {
   const now = T0;
   const r = joinAgentLog(
