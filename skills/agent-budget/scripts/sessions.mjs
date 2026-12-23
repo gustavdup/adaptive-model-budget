@@ -33,6 +33,10 @@ export const MAX_BYTES = 15 * 1024 + 512;
 /** Lock waits: a lost start undercounts (the unsafe side), so `start` waits longer. */
 export const WAIT_MS = { start: 1000, other: 200 };
 export const LOCK_STALE_MS = 2000;
+/** A time more than this past now (a clock that was ahead) is dropped. */
+export const FUTURE_S = 5 * 60;
+/** Files per session in the rate read, so one busy session cannot crowd out the rest. */
+const RATE_FILES_PER_SESSION = 4;
 const RATE_WINDOW_MS = 30 * 60_000;
 const RATE_FILES = 12;
 const TAIL_BYTES = 256 * 1024;
@@ -75,8 +79,9 @@ export const parseSessions = (raw) => {
 
 // ---------- rules ----------
 
-const liveAgents = (e, nowS) => Object.values(e.a).filter((st) => st > 0 && nowS - st < CUTOFF_S).length;
-const isActive = (e, nowS) => nowS - e.t <= ACTIVE_S || liveAgents(e, nowS) > 0;
+const isLive = (st, nowS) => st > 0 && nowS - st < CUTOFF_S && st <= nowS + FUTURE_S;
+const liveAgents = (e, nowS) => Object.values(e.a).filter((st) => isLive(st, nowS)).length;
+const isActive = (e, nowS) => (nowS - e.t <= ACTIVE_S && e.t <= nowS + FUTURE_S) || liveAgents(e, nowS) > 0;
 
 /** Move the bits so bit 0 is the slot of `newT`, then set the bit for `atS` (when inside 6 hours). */
 function shiftBits(hex, oldT, newT, atS) {
@@ -93,8 +98,8 @@ function tidyAgents(a, nowS) {
   const live = [];
   const tombs = [];
   for (const [k, v] of Object.entries(a)) {
-    if (v > 0 && nowS - v < CUTOFF_S) live.push([k, v]);
-    else if (v < 0 && nowS + v < TOMB_S) tombs.push([k, v]);
+    if (isLive(v, nowS)) live.push([k, v]);
+    else if (v < 0 && nowS + v < TOMB_S && -v <= nowS + FUTURE_S) tombs.push([k, v]);
   }
   live.sort((x, y) => y[1] - x[1]);
   tombs.sort((x, y) => x[1] - y[1]); // most recent stop first (most negative)
@@ -102,13 +107,23 @@ function tidyAgents(a, nowS) {
   return Object.fromEntries(keep);
 }
 
+/** Drop times from a clock that was ahead: an entry seen in the future, and agents started in the future. */
+function dropFuture(all, nowS) {
+  for (const [k, e] of Object.entries(all.s)) {
+    if (e.t > nowS + FUTURE_S) delete all.s[k];
+    else e.a = tidyAgents(e.a, nowS);
+  }
+}
+
 /** Prune, cap and trim the file in place. `self` is never dropped. */
 function tidy(all, nowS, self = null) {
   for (const [k, e] of Object.entries(all.s)) {
     e.a = tidyAgents(e.a, nowS);
-    if (nowS - e.t > PRUNE_S && k !== self) delete all.s[k];
+    if ((nowS - e.t > PRUNE_S || e.t > nowS + FUTURE_S) && k !== self) delete all.s[k];
   }
-  let keys = Object.keys(all.s).sort((x, y) => all.s[y].t - all.s[x].t);
+  // Newest first, but a session holding a live agent (a long foreground agent fires no hook) before any without.
+  const rank = (k) => (liveAgents(all.s[k], nowS) > 0 ? 1 : 0);
+  let keys = Object.keys(all.s).sort((x, y) => rank(y) - rank(x) || all.s[y].t - all.s[x].t);
   if (keys.length > MAX_SESSIONS) {
     const keep = new Set(keys.slice(0, MAX_SESSIONS));
     if (self && all.s[self]) keep.add(self);
@@ -130,49 +145,83 @@ function tidy(all, nowS, self = null) {
 
 // ---------- lock ----------
 
+const BUSY_WIN = new Set(["EPERM", "EACCES", "EBUSY"]);
+const BUSY_WIN_MS = 50;
+
+/** True when a lock file's time is over LOCK_STALE_MS old, or over LOCK_STALE_MS in the future. */
+const staleAge = (ageMs) => ageMs > LOCK_STALE_MS || ageMs < -LOCK_STALE_MS;
+
 /**
- * Take sessions.lock within `waitMs`. Returns { token, ino }, or null. A lock older than LOCK_STALE_MS is
- * broken. The file holds the pid and time, for a person reading it.
+ * Take sessions.lock within `waitMs`. Returns { token, ino, mtime }, or null. A lock older than
+ * LOCK_STALE_MS (or dated that far ahead) is broken. Every pass checks the deadline, so a lock that
+ * cannot be removed never spins. The file holds the pid, time and a random part: the token.
  */
-export function takeLock(path, waitMs) {
-  const end = Date.now() + waitMs;
-  const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}\n`;
-  for (;;) {
-    try {
-      const fd = openSync(path, "wx", 0o600);
-      let st = null;
-      try {
-        writeFileSync(fd, token);
-        st = fstatSync(fd, { bigint: true });
-      } finally {
-        closeSync(fd);
-      }
-      return { token, ino: st.ino, mtime: st.mtimeNs };
-    } catch (e) {
-      if (e.code !== "EEXIST") return null; // no folder, or not writable
-      try {
-        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
-          rmSync(path, { force: true });
-          continue;
-        }
-      } catch {
-        continue; // it went away between open and stat
-      }
+export function takeLock(path, waitMs, { platform = process.platform } = {}) {
+  const startMs = Date.now();
+  const end = startMs + Math.max(0, waitMs);
+  const token = `${process.pid} ${startMs} ${Math.random().toString(36).slice(2)}\n`;
+  for (let first = true; ; first = false) {
+    if (!first) {
+      if (Date.now() >= end) return null;
+      sleepSync(2);
     }
-    if (Date.now() >= end) return null;
-    sleepSync(2);
+    let fd;
+    try {
+      fd = openSync(path, "wx", 0o600);
+    } catch (e) {
+      if (e.code === "EEXIST") {
+        breakIfStale(path);
+        continue;
+      }
+      // On Windows a lock being removed is "delete pending" for a moment: busy, not unwritable.
+      if (platform === "win32" && BUSY_WIN.has(e.code) && Date.now() - startMs < BUSY_WIN_MS) continue;
+      return null; // no folder, or not writable
+    }
+    try {
+      writeFileSync(fd, token);
+      closeSync(fd);
+      fd = undefined;
+      // Identity taken after the close: Windows may move the write time until the handle closes.
+      const st = statSync(path, { bigint: true });
+      return { token, ino: st.ino, mtime: st.mtimeNs };
+    } catch {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {}
+      }
+      try {
+        rmSync(path, { force: true }); // never leave a lock we failed to finish
+      } catch {}
+      return null;
+    }
   }
 }
 
 /**
+ * Remove a stale lock. It is stat'd again just before the remove and must be the same file (inode and
+ * time), so two waiters seldom break one stale lock and then each other's fresh one. Never throws.
+ */
+function breakIfStale(path) {
+  try {
+    const a = statSync(path, { bigint: true });
+    if (!staleAge(Date.now() - Number(a.mtimeMs))) return;
+    const b = statSync(path, { bigint: true });
+    if (a.ino === b.ino && a.mtimeNs === b.mtimeNs) rmSync(path, { force: true });
+  } catch {}
+}
+
+/**
  * Remove the lock only when it is still ours (it may have gone stale and been taken by another run).
- * Checked by inode and modification time (an inode number can be reused at once on Linux), which saves
- * a read of a freshly written file (about 1 ms here); by the token where the platform gives no inode.
+ * Same inode and time saves a read of a freshly written file (about 1 ms here). Same inode but another
+ * time (a file system that moved it), or no inode at all: the token decides.
  */
 export function releaseLock(path, held) {
   try {
     const st = statSync(path, { bigint: true });
-    const ours = held.ino ? st.ino === held.ino && st.mtimeNs === held.mtime : st.size <= 256n && readFileSync(path, "utf8") === held.token;
+    const sameFile = held.ino ? st.ino === held.ino : true;
+    if (!sameFile) return;
+    const ours = (held.ino && st.mtimeNs === held.mtime) || (st.size <= 256n && readFileSync(path, "utf8") === held.token);
     if (ours) rmSync(path, { force: true });
   } catch {}
 }
@@ -189,7 +238,10 @@ function locked(dir, waitMs, change) {
   if (!token) return false;
   try {
     const path = join(dir, "sessions.json");
-    const all = parseSessions(readJson(path).value);
+    const r = readJson(path);
+    // A passing read error (a scanner holding the file) must not wipe every other session.
+    if (r.error && r.error !== "not valid JSON" && r.error !== "file too big") return false;
+    const all = parseSessions(r.value);
     if (change(all) === false) return false;
     writeAtomic(path, all, { compact: true });
     return true;
@@ -218,7 +270,7 @@ function projectHash(cwd) {
 export const stampSession = (dir, event, input, nowMs = Date.now(), opts = {}) => {
   try {
     const env = opts?.env ?? process.env;
-    if (env.EVAL_MODEL_BUDGET_FIXTURE) return false;
+    if (env.EVAL_MODEL_BUDGET_FIXTURE !== undefined) return false; // any value, the empty one included (as gate.mjs)
     if (!EVENTS.has(event) || !isObj(input) || typeof input.session_id !== "string" || !input.session_id || !fin(nowMs)) return false;
     // Hash everything before the lock, so the lock is held only for the read, merge and write.
     const self = shortHash(input.session_id);
@@ -238,6 +290,7 @@ export const stampSession = (dir, event, input, nowMs = Date.now(), opts = {}) =
     }
     const waitMs = fin(opts?.waitMs) ? opts.waitMs : event === "start" ? WAIT_MS.start : WAIT_MS.other;
     return locked(dir, waitMs, (all) => {
+      dropFuture(all, nowS);
       const e = all.s[self] ?? { p: "", t: nowS, b: "0".repeat(18), a: {} };
       const newT = Math.max(e.t, nowS);
       e.b = shiftBits(e.b, e.t, newT, nowS);
@@ -249,10 +302,13 @@ export const stampSession = (dir, event, input, nowMs = Date.now(), opts = {}) =
           if (cur < 0 && nowS + cur < TOMB_S) delete e.a[agent]; // its stop came first
           else e.a[agent] = nowS;
         } else if (event === "stop") {
-          if (cur > 0) delete e.a[agent];
+          // Live: it ended. A marker (its return or an earlier stop): cleared. Nothing: a stop before its start.
+          if (cur !== undefined) delete e.a[agent];
           else e.a[agent] = -nowS;
         } else if (foregroundDone && cur > 0) {
-          delete e.a[agent];
+          // A foreground return: leave a marker that its late stop clears, so a continued agent's start
+          // after that stop is counted again.
+          e.a[agent] = -nowS;
         }
       }
       all.s[self] = e;
@@ -276,10 +332,10 @@ export const busyIn = (sessions, fromMs, toMs) => {
     if (!hit && typeof e.b === "string" && fin(e.t)) {
       const bits = BigInt(`0x${e.b || "0"}`);
       const top = slot(e.t);
-      for (let s = slot(from); s <= slot(to) && !hit; s++) {
-        const i = top - s;
-        if (i >= 0 && i < Number(BITS) && (bits >> BigInt(i)) & 1n) hit = true;
-      }
+      // Loop over the 72 bits, not the span's slots, so a huge span costs no more.
+      const lo = Math.max(0, top - slot(to));
+      const hi = Math.min(Number(BITS) - 1, top - slot(from));
+      for (let i = lo; i <= hi && !hit; i++) if ((bits >> BigInt(i)) & 1n) hit = true;
     }
     if (hit) n++;
   }
@@ -375,12 +431,29 @@ export const spendRates = async (projectsRoot, nowMs, parse, usdOf, seen = null)
   const rates = {};
   if (!BASE_NAME_JOIN || typeof parse !== "function" || typeof usdOf !== "function") return rates;
   const since = nowMs - RATE_WINDOW_MS;
-  const files = recentFiles(projectsRoot, since)
-    .sort((x, y) => y.mtimeMs - x.mtimeMs)
-    .slice(0, RATE_FILES);
+  // Newest first. Each session's newest file is taken first, then the rest, at most
+  // RATE_FILES_PER_SESSION per session, so one session's many agent files cannot crowd out the others.
+  const all = recentFiles(projectsRoot, since).sort((x, y) => y.mtimeMs - x.mtimeMs);
+  const files = [];
+  const per = new Map();
+  for (const pass of [1, 2]) {
+    for (const f of all) {
+      if (files.length >= RATE_FILES) break;
+      const n = per.get(f.sid) ?? 0;
+      if (f.picked || (pass === 1 ? n > 0 : n >= RATE_FILES_PER_SESSION)) continue;
+      f.picked = true;
+      per.set(f.sid, n + 1);
+      files.push(f);
+    }
+  }
+  files.sort((x, y) => y.mtimeMs - x.mtimeMs);
+  // One key set across files, newest first: a resumed or forked session that repeats lines in a new
+  // file counts them once.
+  const keysSeen = new Set();
+  let noKey = 0;
   for (const f of files) {
     const h = shortHash(f.sid);
-    if (seen) seen[h] = Math.max(seen[h] ?? 0, sec(f.mtimeMs));
+    if (seen) seen[h] = Math.max(seen[h] ?? 0, Math.min(sec(f.mtimeMs), sec(nowMs)));
     const text = readTail(f.path, TAIL_BYTES);
     if (!text) {
       rates[h] ??= 0;
@@ -388,6 +461,7 @@ export const spendRates = async (projectsRoot, nowMs, parse, usdOf, seen = null)
     }
     // A streamed reply is written several times with growing numbers: keep the last numbers per key.
     const byKey = new Map();
+    const fileKeys = new Set();
     for (const line of text.split("\n")) {
       if (!line.includes('"usage"')) continue;
       let entries;
@@ -401,13 +475,16 @@ export const spendRates = async (projectsRoot, nowMs, parse, usdOf, seen = null)
         if (!isObj(u)) return;
         const t = atMs(u.at);
         if (!(t >= since && t <= nowMs + 60_000)) return;
-        const k = `${u.key ?? line.length}#${i}`;
+        const k = u.key === undefined || u.key === null ? `\u0000${noKey++}` : `${u.key}#${i}`;
+        if (keysSeen.has(k)) return;
+        fileKeys.add(k);
         const prev = byKey.get(k);
         const next = { model: u.model };
         for (const fld of FIELDS) next[fld] = Math.max(fin(u[fld]) ? u[fld] : 0, prev?.[fld] ?? 0);
         byKey.set(k, next);
       });
     }
+    for (const k of fileKeys) keysSeen.add(k);
     let usd = 0;
     for (const u of byKey.values()) {
       try {
@@ -431,6 +508,7 @@ export const onRefresh = async (ctx, deps) => {
   if (!dir) return;
   const nowMs = fin(ctx.nowMs) ? ctx.nowMs : Date.now();
   const nowS = sec(nowMs);
+  if (ctx.cfg?.enabled === "off") return; // a forced refresh with the budget off reads and writes nothing here
   if (ctx.cfg?.transcripts !== "on") {
     const r = readJson(join(dir, "sessions.json"));
     if (!r.value || !Object.values(parseSessions(r.value).s).some((e) => "u" in e)) return; // nothing to drop: no write
@@ -442,6 +520,7 @@ export const onRefresh = async (ctx, deps) => {
   const seen = {};
   const rates = await spendRates(typeof d.root === "string" ? d.root : projectsDir(ctx.env ?? process.env), nowMs, typeof d.parse === "function" ? d.parse : usageFromLine, typeof d.usdOf === "function" ? d.usdOf : priceUsd, seen);
   locked(dir, WAIT_MS.start, (all) => {
+    dropFuture(all, nowS);
     for (const [k, e] of Object.entries(all.s)) {
       if (k in rates) e.u = rates[k];
       else delete e.u;
@@ -450,7 +529,8 @@ export const onRefresh = async (ctx, deps) => {
       const t = seen[k] ?? nowS;
       const e = all.s[k];
       if (!e) all.s[k] = { p: "", t, b: shiftBits("0".repeat(18), t, t, t), a: {}, u };
-      else if (e.p === "" && t > e.t) {
+      else if (t > e.t) {
+        // A fresh transcript is a sign of life, hooks or not: a long turn with no prompt still counts.
         e.b = shiftBits(e.b, e.t, t, t);
         e.t = t;
       }

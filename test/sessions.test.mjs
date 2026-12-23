@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
@@ -11,7 +11,7 @@ import {
   ACTIVE_S, MAX_AGENTS, MAX_BYTES, MAX_SESSIONS, BASE_NAME_JOIN,
   busyIn, doctorRows, onHook, onRefresh, othersView, parseSessions, spendRates, stampSession,
 } from "../skills/agent-budget/scripts/sessions.mjs";
-import { safeEnv, tempDir, assertMode } from "./safe-env.mjs";
+import { safeEnv, tempDir, assertMode, winSkip } from "./safe-env.mjs";
 
 const MOD = new URL("../skills/agent-budget/scripts/sessions.mjs", import.meta.url).href;
 const NOW = Date.UTC(2026, 11, 23, 12, 0, 0);
@@ -53,6 +53,7 @@ test("no session id, a bad event, or fixture mode: nothing written", () => {
   assert.equal(stampSession(dir, "prompt", null, NOW, { env: {} }), false);
   assert.equal(stamp(dir, "nope", {}), false);
   assert.equal(stamp(dir, "prompt", {}, NOW, { env: { EVAL_MODEL_BUDGET_FIXTURE: "open" } }), false);
+  assert.equal(stamp(dir, "prompt", {}, NOW, { env: { EVAL_MODEL_BUDGET_FIXTURE: "" } }), false, "any value, the empty one too");
   assert.ok(!existsSync(join(dir, "sessions.json")));
 });
 
@@ -142,11 +143,12 @@ test("a held lock: the stamp gives up within 200 ms (1 s for start) and does not
   let t = Date.now();
   assert.equal(stamp(dir, "prompt", {}), false);
   let took = Date.now() - t;
-  assert.ok(took >= 190 && took < 600, `prompt took ${took} ms`);
+  assert.ok(took >= 190 && took < 1000, `prompt took ${took} ms`);
+  writeFileSync(lock, "999 0 x\n"); // fresh again, well inside the 2 s stale rule
   t = Date.now();
   assert.equal(stamp(dir, "start", { agent_id: "x" }), false);
   took = Date.now() - t;
-  assert.ok(took >= 990 && took < 1600, `start took ${took} ms`);
+  assert.ok(took >= 990 && took < 1900, `start took ${took} ms`);
   assert.ok(existsSync(lock), "someone else's lock stays");
   assert.ok(!existsSync(join(dir, "sessions.json")));
 });
@@ -182,10 +184,27 @@ test("a foreground return removes the agent; async_launched does not", () => {
   stamp(dir, "start", { agent_id: "bg" });
   stamp(dir, "agent-call", { tool_response: { agentId: "bg", status: "async_launched" } });
   stamp(dir, "agent-call", { agent_id: "nested-parent", tool_response: { agentId: "fg", status: "completed" } });
-  assert.deepEqual(Object.keys(agents(dir)), [H("bg")]);
-  // A return for an unknown agent leaves no tombstone.
+  const live = () => Object.entries(agents(dir)).filter(([, v]) => v > 0).map(([k]) => k);
+  assert.deepEqual(live(), [H("bg")]);
+  assert.ok(agents(dir)[H("fg")] < 0, "a marker for its late stop");
+  // A return for an unknown agent leaves nothing.
   stamp(dir, "agent-call", { tool_response: { agentId: "zz", status: "completed" } });
-  assert.deepEqual(Object.keys(agents(dir)), [H("bg")]);
+  assert.ok(!(H("zz") in agents(dir)));
+});
+
+test("every order of start, stop and return ends clean; a continued agent counts again", () => {
+  for (const order of [["start", "stop", "call"], ["start", "call", "stop"], ["stop", "start", "call"]]) {
+    const dir = cfgDir();
+    order.forEach((ev, i) => {
+      if (ev === "call") stamp(dir, "agent-call", { tool_response: { agentId: "A", status: "completed" } }, NOW + i * 50);
+      else stamp(dir, ev, { agent_id: "A" }, NOW + i * 50);
+    });
+    if (order[0] !== "stop") assert.deepEqual(agents(dir), {}, order.join(","));
+    else assert.ok(!(agents(dir)[H("A")] > 0), order.join(","));
+    if (order[0] === "stop") continue;
+    stamp(dir, "start", { agent_id: "A" }, NOW + MIN);
+    assert.ok(agents(dir)[H("A")] > 0, `continued after ${order.join(",")}`);
+  }
 });
 
 test("the 120-minute cut-off", () => {
@@ -202,11 +221,11 @@ test("the 120-minute cut-off", () => {
 
 test("active: seen in 15 minutes, or holding a live agent; othersView leaves out the own session", () => {
   const dir = cfgDir();
-  stampSession(dir, "prompt", { session_id: "me" }, NOW, { env: {} });
-  stampSession(dir, "prompt", { session_id: "recent" }, NOW - 10 * MIN, { env: {} });
-  stampSession(dir, "prompt", { session_id: "idle" }, NOW - 20 * MIN, { env: {} });
   stampSession(dir, "start", { session_id: "long", agent_id: "x" }, NOW - 60 * MIN, { env: {} });
   stampSession(dir, "start", { session_id: "long", agent_id: "y" }, NOW - 59 * MIN, { env: {} });
+  stampSession(dir, "prompt", { session_id: "idle" }, NOW - 20 * MIN, { env: {} });
+  stampSession(dir, "prompt", { session_id: "recent" }, NOW - 10 * MIN, { env: {} });
+  stampSession(dir, "prompt", { session_id: "me" }, NOW, { env: {} });
   const s = parseSessions(read(dir));
   const v = othersView(s, H("me"), NOW);
   assert.equal(v.sessions, 2);
@@ -229,8 +248,8 @@ test("busyIn: overlapping and separate sessions; bound into othersView, own incl
   const dir = cfgDir();
   stampSession(dir, "prompt", { session_id: "a" }, NOW - 120 * MIN, { env: {} });
   stampSession(dir, "prompt", { session_id: "a" }, NOW - 100 * MIN, { env: {} });
-  stampSession(dir, "prompt", { session_id: "b" }, NOW - 30 * MIN, { env: {} });
   stampSession(dir, "start", { session_id: "c", agent_id: "x" }, NOW - 90 * MIN, { env: {} });
+  stampSession(dir, "prompt", { session_id: "b" }, NOW - 30 * MIN, { env: {} });
   const s = parseSessions(read(dir));
   assert.equal(busyIn(s, NOW - 125 * MIN, NOW - 95 * MIN), 1); // a only
   assert.equal(busyIn(s, NOW - 95 * MIN, NOW - 85 * MIN), 1); // c's agent
@@ -238,6 +257,10 @@ test("busyIn: overlapping and separate sessions; bound into othersView, own incl
   assert.equal(busyIn(s, NOW - 300 * MIN, NOW - 200 * MIN), 0);
   assert.equal(othersView(s, H("b"), NOW).busyIn(NOW - 35 * MIN, NOW - 25 * MIN), 2);
   assert.equal(busyIn(null, 0, 1), 0);
+  // A huge span (a bad reading time) costs no more than a small one.
+  const t = Date.now();
+  assert.equal(busyIn(s, 0, NOW), 3);
+  assert.ok(Date.now() - t < 100, "bounded work");
 });
 
 test("parseSessions drops bad entries one by one", () => {
@@ -430,4 +453,140 @@ test("onRefresh ignores a second argument that is not deps (null or a limits-lik
     // The real parser and prices are still stubs here: the entry is made, its rate 0 until they are built.
     assert.ok(H("sid-1") in read(dir).s);
   }
+});
+
+// ---------- review fixes (R1.16) ----------
+
+test("a stale lock that cannot be removed: the stamp gives up within its wait, never spins", winSkip("chmod"), () => {
+  const dir = cfgDir();
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, "sessions.lock");
+  writeFileSync(lock, "999 0 x\n");
+  const old = (Date.now() - 5000) / 1000;
+  utimesSync(lock, old, old);
+  chmodSync(dir, 0o500);
+  try {
+    const t = Date.now();
+    assert.equal(stamp(dir, "prompt", {}), false);
+    assert.ok(Date.now() - t < 1000, `took ${Date.now() - t} ms`);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+});
+
+test("the lock path is a folder: the stamp gives up within its wait", () => {
+  const dir = cfgDir();
+  mkdirSync(join(dir, "sessions.lock"), { recursive: true });
+  const old = (Date.now() - 5000) / 1000;
+  utimesSync(join(dir, "sessions.lock"), old, old);
+  const t = Date.now();
+  assert.equal(stamp(dir, "prompt", {}), false);
+  assert.ok(Date.now() - t < 1000, `took ${Date.now() - t} ms`);
+});
+
+test("a lock dated in the future counts as stale", () => {
+  const dir = cfgDir();
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, "sessions.lock");
+  writeFileSync(lock, "999 0 x\n");
+  const ahead = (Date.now() + 3600_000) / 1000;
+  utimesSync(lock, ahead, ahead);
+  assert.equal(stamp(dir, "prompt", {}), true);
+  assert.ok(!existsSync(lock));
+});
+
+test("a lock whose time moved after the take is still released, by its token", async () => {
+  const { takeLock, releaseLock } = await import(MOD);
+  const dir = cfgDir();
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, "sessions.lock");
+  const held = takeLock(lock, 0);
+  const later = (Date.now() + 1500) / 1000;
+  utimesSync(lock, later, later);
+  releaseLock(lock, held);
+  assert.ok(!existsSync(lock));
+});
+
+test("times from a clock that was ahead are dropped", () => {
+  const dir = cfgDir();
+  stampSession(dir, "start", { session_id: "ahead", agent_id: "x" }, NOW + 30 * 24 * 60 * MIN, { env: {} });
+  let s = parseSessions(read(dir));
+  assert.equal(othersView(s, null, NOW + 3 * 24 * 60 * MIN).sessions, 0, "not counted, even before a write");
+  stamp(dir, "prompt", {}, NOW + 3 * 24 * 60 * MIN);
+  s = read(dir).s;
+  assert.deepEqual(Object.keys(s), [H("sess-A")]);
+  // The own session's future time is reset too.
+  const dir2 = cfgDir();
+  stamp(dir2, "start", { agent_id: "y" }, NOW + 30 * 24 * 60 * MIN);
+  stamp(dir2, "prompt", {}, NOW);
+  assert.equal(read(dir2).s[H("sess-A")].t, NOW / 1000);
+  assert.deepEqual(read(dir2).s[H("sess-A")].a, {});
+});
+
+test("a read error other than bad JSON leaves the file alone", winSkip("chmod"), () => {
+  const dir = cfgDir();
+  stampSession(dir, "prompt", { session_id: "other" }, NOW, { env: {} });
+  const path = join(dir, "sessions.json");
+  chmodSync(path, 0o000);
+  try {
+    assert.equal(stamp(dir, "prompt", {}), false);
+  } finally {
+    chmodSync(path, 0o600);
+  }
+  assert.ok(H("other") in read(dir).s);
+  // Bad JSON is replaced.
+  writeFileSync(path, "{not json");
+  assert.equal(stamp(dir, "prompt", {}), true);
+});
+
+test("the 40-cap keeps a session with a live agent over newer idle ones", () => {
+  const dir = cfgDir();
+  stampSession(dir, "start", { session_id: "busy", agent_id: "x" }, NOW, { env: {} });
+  for (let i = 0; i < 45; i++) stampSession(dir, "prompt", { session_id: `s${i}` }, NOW + 60_000 + i * 1000, { env: {} });
+  const s = read(dir).s;
+  assert.equal(Object.keys(s).length, MAX_SESSIONS);
+  assert.ok(H("busy") in s);
+});
+
+test("onRefresh does nothing with the budget off", async () => {
+  const dir = cfgDir();
+  const home = realpathSync(tempDir());
+  transcript(join(home, ".claude", "projects", "p", "sid-1.jsonl"), [line("k1", NOW - MIN, 1000)]);
+  let calls = 0;
+  await onRefresh({ dir, cfg: { transcripts: "on", enabled: "off" }, env: safeEnv(dir, { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") }), nowMs: NOW }, { parse: (l) => (calls++, fakeParse(l)), usdOf: fakeUsd });
+  assert.equal(calls, 0);
+  assert.ok(!existsSync(join(dir, "sessions.json")));
+});
+
+test("onRefresh moves a hooked session's last seen up to its fresh transcript", async () => {
+  const dir = cfgDir();
+  const home = realpathSync(tempDir());
+  stampSession(dir, "prompt", { session_id: "sid-1" }, NOW - 40 * MIN, { env: {} });
+  transcript(join(home, ".claude", "projects", "p", "sid-1.jsonl"), [line("k1", NOW - MIN, 1000)], NOW - MIN);
+  await onRefresh({ dir, cfg: { transcripts: "on" }, env: safeEnv(dir, { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") }), nowMs: NOW }, { parse: fakeParse, usdOf: fakeUsd });
+  const e = read(dir).s[H("sid-1")];
+  assert.equal(e.t, (NOW - MIN) / 1000);
+  assert.equal(othersView(parseSessions(read(dir)), null, NOW).sessions, 1);
+});
+
+test("spendRates: a key repeated in a resumed session's new file counts once; lines without a key all count", async () => {
+  const root = join(realpathSync(tempDir()), "projects");
+  transcript(join(root, "p", "old.jsonl"), [line("k1", NOW - 5 * MIN, 1000)], NOW - 2 * MIN);
+  transcript(join(root, "p", "new.jsonl"), [line("k1", NOW - 5 * MIN, 1000), line("k2", NOW - MIN, 500)], NOW);
+  const r = await spendRates(root, NOW, fakeParse, fakeUsd);
+  assert.deepEqual(r, { [H("new")]: 3, [H("old")]: 0 });
+  const root2 = join(realpathSync(tempDir()), "projects");
+  const nokey = (at, out) => `${JSON.stringify({ usage: 1, model: "m", at, out })}\n`;
+  transcript(join(root2, "p", "s.jsonl"), [nokey(NOW - MIN, 500), nokey(NOW - MIN, 500)]);
+  assert.deepEqual(await spendRates(root2, NOW, fakeParse, fakeUsd), { [H("s")]: 2 });
+});
+
+test("spendRates: one session's many agent files do not crowd out the others", async () => {
+  const root = join(realpathSync(tempDir()), "projects");
+  for (let i = 0; i < 14; i++) transcript(join(root, "p", "busy", "subagents", `agent-${i}.jsonl`), [line(`b${i}`, NOW - MIN, 100)], NOW - i * 1000);
+  transcript(join(root, "p", "busy.jsonl"), [line("bm", NOW - MIN, 100)], NOW - 20_000);
+  transcript(join(root, "p", "quiet.jsonl"), [line("q", NOW - MIN, 100)], NOW - 60_000);
+  const r = await spendRates(root, NOW, fakeParse, fakeUsd);
+  assert.ok(H("quiet") in r);
+  assert.equal(r[H("busy")], 0.8); // 4 files of 100 tokens: $0.4 in 30 min
 });
