@@ -4,11 +4,11 @@
 // - Every in-process refresh() call passes its own temp env.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROCESS_CLAUDE_DIR } from "./safe-env.mjs";
+import { PROCESS_CLAUDE_DIR, PROCESS_CWD } from "./safe-env.mjs";
 import { projectsDir } from "../skills/agent-budget/scripts/transcripts.mjs";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
@@ -21,6 +21,12 @@ test("safe-env points this process's CLAUDE_CONFIG_DIR at a temp folder", () => 
   const rel = relative(resolve(tmpdir()), resolve(PROCESS_CLAUDE_DIR));
   assert.ok(rel && !rel.startsWith("..") && !rel.startsWith("/"), `${PROCESS_CLAUDE_DIR} is not under ${tmpdir()}`);
   assert.equal(projectsDir(), join(PROCESS_CLAUDE_DIR, "projects"));
+});
+
+test("safe-env moves this process into an empty temp folder, so no hook sees the checkout (W3.3 m2)", () => {
+  assert.equal(realpathSync(process.cwd()), realpathSync(PROCESS_CWD));
+  assert.ok(!relative(resolve(tmpdir()), resolve(PROCESS_CWD)).startsWith(".."));
+  assert.deepEqual(readdirSync(PROCESS_CWD), []);
 });
 
 test("every test file that imports a transcript-reading script imports safe-env.mjs", () => {

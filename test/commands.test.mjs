@@ -3,7 +3,7 @@
 // Temp folders only; every child process runs under safeEnv.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -144,6 +144,21 @@ test("hook-entry.mjs exits 0 silently on a late throw in budget.mjs", () => {
   assert.deepEqual([h.status, h.stdout, h.stderr], [0, `${SAFE_FALLBACK}\n`, ""]);
   const a = run(join(scripts, "hook-entry.mjs"), dir, ["agent-stop"], { input: "{}" });
   assert.deepEqual([a.status, a.stdout, a.stderr], [0, "", ""]);
+});
+
+test("a late error once budget.main has taken over prints the fallback once, not twice (W3.3 m3)", async () => {
+  const dir = freshDir();
+  const pre = join(tmp(), "late.cjs");
+  writeFileSync(pre, 'setTimeout(() => { throw new Error("late"); }, 150);\n');
+  // stdin stays open, so the hook is still waiting for its input when the error comes.
+  const child = spawn(process.execPath, [ENTRY, "hook"], { env: safeEnv(dir, { NODE_OPTIONS: `--require ${JSON.stringify(pre)}` }), cwd: tmp(), stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (err += d));
+  const code = await new Promise((res) => child.on("exit", res));
+  child.stdin.destroy();
+  assert.deepEqual([code, out, err], [0, `${SAFE_FALLBACK}\n`, ""]);
 });
 
 // ---------- fixture mode ----------

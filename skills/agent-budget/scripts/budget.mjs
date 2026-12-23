@@ -296,6 +296,14 @@ function guardHook(cmd) {
     } catch {}
     process.exit(0);
   };
+  // One owner: hook-entry.mjs's own last-resort listeners step aside, so the fallback prints once.
+  try {
+    const entryBail = globalThis[Symbol.for("model-budget.entry-bail")];
+    if (typeof entryBail === "function") {
+      process.off("uncaughtException", entryBail);
+      process.off("unhandledRejection", entryBail);
+    }
+  } catch {}
   process.on("uncaughtException", bail);
   process.on("unhandledRejection", bail);
 }
@@ -455,6 +463,7 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
 
 function defaultSpawn() {
   const child = spawn(process.execPath, [SELF, "refresh", "--quiet"], { detached: true, stdio: "ignore", env: process.env, windowsHide: true });
+  child.on("error", () => {}); // a spawn failure (EAGAIN, EMFILE) is no late error
   child.unref();
 }
 

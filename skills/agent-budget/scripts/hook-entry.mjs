@@ -61,7 +61,10 @@ async function run() {
 }
 
 // Last resort: a late throw or rejection anywhere still exits 0, silently (hook: the fallback line).
+// Once budget.main takes over, its own guard removes these two (found by the shared symbol), so one
+// error never prints the fallback twice.
 const bail = () => finish(cmd === "hook" ? SAFE_FALLBACK : "");
+globalThis[Symbol.for("model-budget.entry-bail")] = bail;
 process.on("uncaughtException", bail);
 process.on("unhandledRejection", bail);
 
