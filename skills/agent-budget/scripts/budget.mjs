@@ -303,6 +303,25 @@ function emit(r, fallbackCode = 0) {
   return Number.isInteger(r?.code) ? r.code : fallbackCode;
 }
 
+/**
+ * The budget as the hook would give it, for `check` and `refresh`: the modules' slices (pause, fan-out,
+ * others, context) included, so a line re-read mid-turn never misses the pause sentence. There is no
+ * hook input, so `others` counts every session, this one included (the safe side). The `said`
+ * callbacks run, as the model sees this line. Switched off: no module runs.
+ */
+export function liveBudget(dir, { nowMs = Date.now(), modules = FEATURES, sessionsMod = sessions, build = buildBudget } = {}) {
+  const limits = loadLimits(dir);
+  const cfg = loadConfig(dir);
+  const history = loadHistory(dir);
+  let mods = { extra: {}, said: [] };
+  try {
+    if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, sessionsMod }), modules);
+  } catch {}
+  const b = build(limits, cfg, nowMs, history, mods.extra);
+  tellSaid(mods.said, b.said);
+  return b;
+}
+
 // ---------- refresh (with a lock, so open sessions never fetch twice at once) ----------
 
 /** Returns a token when the lock was taken, else null. */
@@ -823,7 +842,7 @@ export async function main(argv) {
         if (lockHeld(p.lock)) await waitForLock(p.lock, 35_000);
         const r = await refresh(dir);
         if (r.busy) await waitForLock(p.lock, 35_000);
-        console.log(currentBudget(dir).line);
+        console.log(liveBudget(dir).line);
       } catch (e) {
         let line = SAFE_FALLBACK;
         try {
@@ -843,7 +862,7 @@ export async function main(argv) {
         // Switched off: a plain refresh does nothing. With --force it checks as usual, and the line is the off line.
         if (!flag("--quiet")) {
           console.error("The model budget is off (config set enabled=on turns it on).");
-          console.log(r.budget.line);
+          console.log(liveBudget(dir).line);
         }
         return 0;
       }
@@ -852,7 +871,7 @@ export async function main(argv) {
       } else {
         if (r.ran && !r.ok) console.error(`Check failed: ${r.error}`);
         else if (!r.ran) console.error(r.busy ? "Another check is running." : "Reading is under 15 minutes old (use --force to check anyway).");
-        console.log(r.budget.line);
+        console.log(liveBudget(dir).line);
       }
       return r.ok ? 0 : 1;
     }

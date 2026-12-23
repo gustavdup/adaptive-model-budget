@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOOK_COMMANDS, MODULES, SAFE_FALLBACK, STAMP_EVENTS, applySettings, makeCtx, runHook, selfHashOf, showText, stripInput, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
+import { HOOK_COMMANDS, MODULES, SAFE_FALLBACK, STAMP_EVENTS, applySettings, liveBudget, makeCtx, runHook, selfHashOf, showText, stripInput, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
 import { VERSION, buildBudget, fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
 import { safeEnv, tempDir } from "./safe-env.mjs";
@@ -505,4 +505,56 @@ test("stdin that never ends: hook commands still finish in time and exit 0", asy
     if (cmd === "hook") assert.match(out, /^Budget: 5h 40% open/);
     child.stdin.destroy();
   }
+});
+
+// ---------- check and refresh give the hook's line (R1.11 B1) ----------
+
+test("liveBudget passes the modules' slices to buildBudget, others for every session, said called", () => {
+  const dir = freshDir();
+  const others = { sessions: 1, agents: 2 };
+  const pause = { flagged: true, used: 96, wake: "14:07", answer: "yes", deniedAny: false, resumeDue: false };
+  const slotsFor = () => 4;
+  const views = [];
+  let saidFlags = null;
+  const modules = [
+    { onHook: (ctx) => (views.push(ctx.others), { extra: { others } }) },
+    { onHook: () => ({ extra: { slotsFor } }) },
+    { onHook: () => ({ extra: { pause }, said: (f) => (saidFlags = f) }) },
+  ];
+  const sessionsMod = { parseSessions: () => ({}), othersView: (all, h) => (views.push(h), { sessions: 9, agents: 9 }) };
+  const seen = [];
+  liveBudget(dir, { nowMs: NOW, modules, sessionsMod, build: (...a) => (seen.push(a[4]), buildBudget(...a)) });
+  assert.deepEqual(seen, [{ others, slotsFor, pause }]);
+  assert.equal(views[0], null, "no hook input: othersView counts this session too");
+  assert.ok(saidFlags && "nudge" in saidFlags);
+  // Switched off: no module runs.
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ enabled: "off" })));
+  const seenOff = [];
+  liveBudget(dir, { nowMs: NOW, modules: [{ onHook: () => assert.fail("no module while off") }], build: (...a) => (seenOff.push(a[4]), buildBudget(...a)) });
+  assert.deepEqual(seenOff, [{}]);
+});
+
+test("check and every refresh form build their printed line with the modules (CLI, copied scripts)", () => {
+  // pause.onHook in the copy notes each call in a file, so the CLI path is seen end to end. The real
+  // pause sentence needs W1.1's core and W1.6's pause.mjs: that check moves to W2.1.
+  const scripts = tmp();
+  for (const f of readdirSync(SCRIPTS)) if (f.endsWith(".mjs")) copyFileSync(join(SCRIPTS, f), join(scripts, f));
+  const pauseSrc = readFileSync(join(scripts, "pause.mjs"), "utf8").replace(
+    /export const onHook = [^\n]*/,
+    'import { appendFileSync } from "node:fs"; import { join as j } from "node:path";\nexport const onHook = (ctx) => { appendFileSync(j(ctx.dir, "onhook.txt"), "x\\n"); return { extra: { pause: { flagged: true, used: 96, wake: "14:07", answer: "yes", deniedAny: false, resumeDue: false } } }; };',
+  );
+  writeFileSync(join(scripts, "pause.mjs"), pauseSrc);
+  const calls = (dir) => (existsSync(join(dir, "onhook.txt")) ? readFileSync(join(dir, "onhook.txt"), "utf8").split("\n").filter(Boolean).length : 0);
+  for (const args of [["check"], ["refresh"], ["refresh", "--force"]]) {
+    const dir = freshDir();
+    const r = run(join(scripts, "budget.mjs"), dir, args);
+    assert.match(r.stdout, /^Budget: /, args.join(" "));
+    assert.ok(calls(dir) >= 1, `${args.join(" ")}: the modules ran for the printed line`);
+  }
+  // Off: check prints the off line, fetches nothing and runs no module.
+  const dir = freshDir();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ enabled: "off" })));
+  const c = run(join(scripts, "budget.mjs"), dir, ["check"]);
+  assert.match(c.stdout, /^Budget: off\./);
+  assert.equal(calls(dir), 0);
 });
