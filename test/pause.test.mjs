@@ -491,6 +491,19 @@ test("gate.mjs: bad stdin, 2 MB stdin, missing files, bad JSON give exit 0 and n
   }
 });
 
+test("gate.mjs next to a broken pause.mjs or files.mjs still exits 0 silently", () => {
+  const dir = setup();
+  for (const name of ["pause.mjs", "files.mjs"]) {
+    const scripts = tempDir();
+    writeFileSync(join(scripts, "gate.mjs"), readFileSync(GATE));
+    for (const broken of ["export const x = ;\n", 'throw new Error("broken");\n']) {
+      writeFileSync(join(scripts, name), broken);
+      const r = spawnSync(process.execPath, [join(scripts, "gate.mjs")], { encoding: "utf8", env: safeEnv(dir), input: JSON.stringify({ agent_id: "a1", tool_name: "Bash" }), timeout: 10_000 });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], `${name}: ${broken}`);
+    }
+  }
+});
+
 // ---------- review fixes (R1.6) ----------
 
 test("one odd high reading never pauses, through holdDrops as refresh runs it: 50, 96, 50, 50", () => {
