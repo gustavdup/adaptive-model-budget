@@ -286,7 +286,8 @@ function sessionFacts(ctx, fns) {
  * on its own, so one failure never hides the rest. Reads only.
  */
 export function gatherFacts(ctx, fns = {}) {
-  const f = { ...DEFAULT_FNS, ...fns };
+  const f = { ...DEFAULT_FNS };
+  for (const [k, v] of Object.entries(fns ?? {})) if (typeof v === "function") f[k] = v;
   const group = (g) => {
     try {
       return g();
