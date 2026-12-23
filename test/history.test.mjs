@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BLOCKS, BLOCK_MS, WEEK_MS, blockIndex, dayCheck, emptyHistory, goodWeeks, parseHistory, patternPace, patternShares,
-  pieces, recordReading, shareBetween,
+  maxBlockUse, pieces, recordReading, shareBetween,
 } from "../skills/agent-budget/scripts/history.mjs";
 import { buildBudget, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { OWN_FILES, loadHistory, refresh, writeAtomic } from "../skills/agent-budget/scripts/budget.mjs";
@@ -285,6 +285,29 @@ test("a confirmed drop restarts the count and rescales nothing", () => {
   assert.equal(h.current.dropped, true);
   assert.deepEqual(h.weeks, before.weeks, "older weeks keep their values");
   assert.equal(sumOf(h.current.v), 1, "this week keeps what it had and adds the rise from the held value");
+  assert.ok(maxBlockUse(h).points >= maxBlockUse(before).points, "the biggest block is never lower after a drop");
+  assert.equal(patternShares(h).source, "readings", "the pattern still answers");
+  // A later early reset in the dropped week starts a week without the flag.
+  let e = readAt(h, at + 3 * H, 1, NEXT - 2 * D);
+  e = readAt(e, at + 4 * H, 2, NEXT - 2 * D);
+  assert.equal(e.current.reset, iso(NEXT - 2 * D));
+  assert.equal(e.current.dropped, undefined);
+});
+
+test("a small confirmed dip restarts the count but keeps the day check", () => {
+  const at = Date.parse("2026-11-23T06:00:00Z");
+  let h = steadyAt40();
+  for (const [i, u] of [37, 37, 40].entries()) h = readAt(h, at + (i + 1) * 15 * 60_000, u);
+  assert.equal(h.current.dropped, undefined, "40, 37, 37 is a dip, not a plan change");
+  assert.equal(h.last.used, 40);
+  // A heavy Monday is still seen.
+  h.current.v[1 * 6 + 2] = 7.5;
+  h.current.v[1 * 6 + 3] = 7.5;
+  assert.equal(dayCheck(h, MON14, UTC).kind, "heavy");
+  // The bar is 80 % of the last reading: 32 of 40 sets it.
+  let b = readAt(steadyAt40(), at + H, 32);
+  b = readAt(b, at + 2 * H, 32);
+  assert.equal(b.current.dropped, true);
 });
 
 test("a big drop (a bigger plan) and a wipe to 0 are both plain restarts", () => {

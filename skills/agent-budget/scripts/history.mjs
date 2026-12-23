@@ -31,6 +31,12 @@ const SURE_POINTS = 1;
 const WOBBLE_POINTS = 2;
 /** A rise of more than this many points between two readings is held until the next one confirms it. */
 const JUMP_POINTS = 10;
+/**
+ * A confirmed drop to this share of the last reading or lower may be a plan change or a usage wipe:
+ * older weeks may be on another scale, so the day check stops for the rest of the week. A smaller dip
+ * only restarts the count: today's blocks are still in the same plan's %.
+ */
+const DROP_SHARE = 0.8;
 const UNSURE_SEEN = 0.5;
 /**
  * A day is heavy or quiet when it is this far outside the usual band: at least DAY_MIN_POINTS, and at
@@ -128,9 +134,9 @@ function spreadInto(week, fromMs, toMs, amount, tz) {
  *   reading stays as it was. The next reading settles it. Nearer the held value: it was real. A real
  *   drop restarts the count from it (a plan change, or a limit reset early); a real jump is counted.
  *   Nearer the last reading: the held one was an odd answer and is dropped.
- * - A real drop in the same week marks it `current.dropped`: today can no longer be compared with
- *   older weeks (they may be on another plan), so the day check gives nothing until the week ends.
- *   Nothing is rescaled. A real drop with a reset time that moved is an early reset: a new week starts.
+ * - A real drop in the same week to 80 % of the last reading or lower marks it `current.dropped`:
+ *   today can no longer be compared with older weeks (they may be on another plan), so the day check
+ *   gives nothing until the week ends. A smaller dip only restarts the count. Nothing is rescaled. A real drop with a reset time that moved is an early reset: a new week starts.
  * - New week (the reset time moved forward by 6 days or more): the time from the last reading to the
  *   old reset counts as quiet, the week is closed and kept, and the new reading's % is spread from
  *   the reset to now. A smaller move is the same week.
@@ -160,9 +166,9 @@ export function recordReading(history, reading, tz = localOffsetMs) {
   const newWeek = !last || reset - oldReset >= NEW_WEEK_MS || earlyReset;
   if (!newWeek) {
     if (realDrop) {
-      // A plan change or a usage wipe: restart the count from the held value. Older weeks are kept
-      // as they were, so the day check stays off for the rest of this week.
-      h.current.dropped = true;
+      // Restart the count from the held value. A big drop may be a plan change or a usage wipe: older
+      // weeks are kept as they were, so the day check stays off for the rest of this week.
+      if (held <= DROP_SHARE * last.used) h.current.dropped = true;
       spreadInto(h.current, lastAt, at, Math.max(0, r - held), tz);
       h.last = { at: reading.at, used: r, resets_at: reading.resets_at };
     } else if (confirmed) {
@@ -275,8 +281,8 @@ export function shareBetween(shares, fromMs, toMs, tz = localOffsetMs) {
 }
 
 /**
- * Today against usual, by the time of the reading. Needs MIN_WEEKS good weeks, and none after a
- * confirmed drop this week (`current.dropped`).
+ * Today against usual, by the time of the reading. Needs MIN_WEEKS good weeks. Gives nothing after
+ * a confirmed big drop this week (`current.dropped`).
  * { kind: "heavy" | "quiet" | "usual", actual, typical, factor } in weekly %, or null.
  *
  * Use inside a 4-hour block can come at any time in it, so "usual by now" is a band: from the usual
@@ -288,7 +294,7 @@ export function shareBetween(shares, fromMs, toMs, tz = localOffsetMs) {
 export function dayCheck(h, readMs, tz = localOffsetMs) {
   const weeks = goodWeeks(h);
   if (weeks.length < MIN_WEEKS || !h.current.reset) return null;
-  // After a real drop this week, older weeks may be on another plan: no fair comparison until it ends.
+  // After a big drop this week, older weeks may be on another plan: no fair comparison until it ends.
   if (h.current.dropped) return null;
   const from = dayStart(readMs, tz);
   const weekStart = Date.parse(h.current.reset) - WEEK_MS;
