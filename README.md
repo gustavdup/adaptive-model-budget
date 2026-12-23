@@ -314,7 +314,7 @@ After a plugin update, the job picks up the new version by itself on your next p
 
 ## Skill only, no plugin
 
-Copy `skills/agent-budget` to `~/.claude/skills/agent-budget`. There is no hook then, so there is no line on every prompt. Instead, Claude runs the skill's script when it is about to split work into roles, and gets the line that way. To change settings, ask Claude to "show my model budget" or "change my model budget". Without the hooks there is also no pause, no session heartbeat, no records help and no `Parallel agents` sentence, so Claude runs one subagent at a time.
+Copy `skills/agent-budget` to `~/.claude/skills/agent-budget`. There is no hook then, so there is no line on every prompt. Instead, Claude runs the skill's script when it is about to split work into roles, and gets the line that way. To change settings, ask Claude to "show my model budget" or "change my model budget". Without the hooks there is also no pause gate, no session heartbeat and no records help. The line the script prints can still say `Parallel agents: up to N.`; when it does not, Claude runs one subagent at a time.
 
 ## Uninstall
 
