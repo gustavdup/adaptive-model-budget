@@ -48,7 +48,7 @@ The skill's own Agent description rule still applies: the description starts wit
 
 ## Resume brief
 
-For a stopped agent, start a fresh agent on the same model and effort, with this brief, word for word apart from the names. Repeat the hard rules: a resumed agent has not seen them.
+For a stopped agent, start a fresh agent on the same role, with the model and effort the line now gives, and this brief, word for word apart from the names. Repeat the hard rules: a resumed agent has not seen them.
 
 ```
 Resume task <id>. Read the original brief first: <brief>. Then read <folder>/<id>-progress.md and <folder>/<id>-notes.md.

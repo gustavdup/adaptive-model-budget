@@ -132,7 +132,7 @@ Read the line and follow it. The aim is the best work the budget allows: spend f
 
 - **For one task** ("use fable for this review", "max effort on this one"): do it for that task, then go back to the line.
 - **For the session** ("ignore the budget", "use fable for everything today", "no subagents", "stop asking me about limits"): it holds until the user changes it. Every prompt brings a new line, and the line does not know what the user said. Keep to the user's words on later prompts too.
-- **"Ignore the budget"** means: pick models and effort as you would for the best result, or as the user says, and do not ask the large-task question or the pause question. If the pause question is on the line, run `pause off` once, as for no answer. Do not argue or warn again. If a request is then refused for a usage limit, step 9 still applies.
+- **"Ignore the budget"** means: pick models and effort as you would for the best result, or as the user says, and do not ask the large-task question or the pause question. If the pause question is on the line, run `pause off` once, as for no answer. If the line says subagents must checkpoint and stop, the pause still holds for subagents: tell the user once that `pause off` ends it. Do not argue or warn again. If a request is then refused for a usage limit, step 9 still applies.
 - **For good** ("always plan with opus", "never ask me"): that is a settings change. Offer the `config set` command once (see "Setup, show and change"); do not change settings unasked.
 - **Turn the budget off for good** ("turn the model budget off"): that is `config set enabled=off`. Offer it once, as with other settings.
 
