@@ -4,7 +4,7 @@
 // and `pause on` / `pause off` write it, all under refresh.lock. The gate never writes it.
 // grace.json holds what the gate did: the agents it denied (with their grace calls), the PAUSE files it
 // wrote and the project roots they are in. The gate, the hook and `pause off` write it. The gate's
-// read-merge-write runs under grace.lock (wait 200 ms, stale at 2 s, as sessions.lock). When the lock
+// read-merge-write runs under grace.lock (wait 1 s, stale at 2 s, the sessions.lock code). When the lock
 // cannot be had it writes anyway: a lost entry then gives that agent its grace calls again.
 //
 // The gate's slow path lives here (gateRun), so tests can drive it. gate.mjs is a thin entry.
@@ -13,7 +13,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { NEAR_RESET_MIN, VERSION, pauseLevel, parseLimits, resolveConfig, sameReset } from "./core.mjs";
 import { releaseLock as releaseWaitLock, takeLock as takeWaitLock } from "./sessions.mjs";
 /** How long the gate waits for grace.lock before it writes without it. */
-const GRACE_LOCK_WAIT_MS = 200;
+const GRACE_LOCK_WAIT_MS = 1_000;
 import { lockHeld, projectRoot, projectSlug, progressDir, readJson, releaseLock, renameRetry, shortHash, stampSeen, takeLock, writeAtomic } from "./files.mjs";
 
 /**

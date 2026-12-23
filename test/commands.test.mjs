@@ -323,7 +323,7 @@ test("dropTemps removes our own old temp files only (W3.3 m11)", () => {
   for (const n of names.filter((n) => n !== "costs.json.7.tmp")) utimesSync(join(dir, n), old, old);
   dropTemps(dir);
   assert.deepEqual(readdirSync(dir).sort(), ["costs.json.7.tmp", "limits.json.tmp", "notes.txt", "other.json.12.tmp"], "a fresh one (a live writer) stays");
-  dropTemps(dir, 0);
+  dropTemps(dir, 0, Date.now() + 60_000); // a clock ahead, so a just-written file counts as old
   assert.deepEqual(readdirSync(dir).sort(), ["limits.json.tmp", "notes.txt", "other.json.12.tmp"]);
 });
 
