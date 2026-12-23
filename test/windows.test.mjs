@@ -4,9 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { assertMode, tempDir } from "./safe-env.mjs";
-import { CLAUDE_ARGS, askClaude, cmdLine, findClaude, resolveClaude, spawnPlan } from "../skills/agent-budget/scripts/fetch.mjs";
+import { CLAUDE_ARGS, askClaude, childEnv, cmdLine, findClaude, resolveClaude, spawnPlan, systemExe } from "../skills/agent-budget/scripts/fetch.mjs";
 import { SCRIPT_FILES, copyScripts } from "../skills/agent-budget/scripts/job.mjs";
 import { renameRetry } from "../skills/agent-budget/scripts/files.mjs";
 import { fileURLToPath } from "node:url";
@@ -21,21 +21,31 @@ const touch = (path, text = "") => {
 
 // ---------- findClaude ----------
 
-test("findClaude on Windows: PATH in any case, PATHEXT in order, then the bare name", () => {
+test("findClaude on Windows: PATH in any case, PATHEXT in order, the bare name only last", () => {
   const a = tmp();
   const b = tmp();
   const home = tmp();
   const env = { Path: `${a};;${b}`, PATHEXT: ".COM;.EXE;.BAT;.CMD" };
   assert.equal(findClaude(env, home, "win32"), null);
-  touch(join(b, "claude"));
-  assert.equal(findClaude(env, home, "win32"), join(b, "claude"), "the bare name is the last try");
+  touch(join(a, "claude"));
+  assert.equal(findClaude(env, home, "win32"), join(a, "claude"), "the bare name is the last try");
   touch(join(b, "claude.cmd"));
-  assert.equal(findClaude(env, home, "win32"), join(b, "claude.cmd"), "an extension comes before the bare name");
+  assert.equal(findClaude(env, home, "win32"), join(b, "claude.cmd"), "a later folder's claude.cmd beats an earlier bare name");
   touch(join(b, "claude.exe"));
   assert.equal(findClaude(env, home, "win32"), join(b, "claude.exe"), ".EXE comes before .CMD");
   touch(join(a, "claude.cmd"));
   assert.equal(findClaude(env, home, "win32"), join(a, "claude.cmd"), "an earlier PATH folder wins");
   assert.equal(findClaude({ ...env, MODEL_BUDGET_CLAUDE: "D:\\c\\claude.exe" }, home, "win32"), "D:\\c\\claude.exe");
+  assert.equal(findClaude({ ...env, model_budget_claude: "D:\\c\\claude.exe" }, home, "win32"), "D:\\c\\claude.exe", "any case on Windows");
+});
+
+test("findClaude on Windows: PATHEXT entries we cannot start are skipped", () => {
+  const a = tmp();
+  const b = tmp();
+  touch(join(a, "claude.ps1"));
+  touch(join(a, "claude.js"));
+  const exe = touch(join(b, "claude.exe"));
+  assert.equal(findClaude({ PATH: `${a};${b}`, PATHEXT: ".PS1;.JS;.EXE" }, tmp(), "win32"), exe);
 });
 
 test("findClaude on Windows: no PATHEXT means the default list; a folder is not a match", () => {
@@ -120,9 +130,24 @@ test("resolveClaude on Windows: a shim with no usable entry falls back to cmd.ex
     assert.deepEqual(r.prefix, ["/d", "/s", "/c"]);
     assert.equal(r.viaCmd, shim);
     assert.match(r.cmd, /cmd\.exe$/i);
+    assert.ok(win32.isAbsolute(r.cmd), "cmd.exe by full path, never a bare name");
   }
-  const other = touch(join(tmp(), "claude"));
-  assert.equal(resolveClaude(other, "win32").viaCmd, other, "the bare name also goes through cmd.exe");
+  for (const name of ["claude", "claude.ps1", "claude.js"]) {
+    const other = touch(join(tmp(), name));
+    assert.throws(() => resolveClaude(other, "win32"), /cannot start .*MODEL_BUDGET_CLAUDE/, name);
+  }
+});
+
+test("system programs are started by full path from SystemRoot, else C:\\Windows", () => {
+  assert.equal(systemExe("taskkill.exe", { SystemRoot: "D:\\Win" }), "D:\\Win\\System32\\taskkill.exe");
+  assert.equal(systemExe("taskkill.exe", { SYSTEMROOT: "D:\\Win" }), "D:\\Win\\System32\\taskkill.exe", "any case");
+  assert.equal(systemExe("cmd.exe", { windir: "E:\\W" }), "E:\\W\\System32\\cmd.exe");
+  assert.equal(systemExe("cmd.exe", {}), "C:\\Windows\\System32\\cmd.exe");
+});
+
+test("childEnv drops the variables in any case, as Windows would see them", () => {
+  const env = childEnv({ Path: "x", Anthropic_Api_Key: "k", claudecode: "1", claude_code_entrypoint: "cli", Claude_Code_OAuth_Token: "t" });
+  assert.deepEqual(Object.keys(env).sort(), ["Claude_Code_OAuth_Token", "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "Path"]);
 });
 
 // ---------- cmdLine ----------
@@ -130,6 +155,8 @@ test("resolveClaude on Windows: a shim with no usable entry falls back to cmd.ex
 test('cmdLine writes "" for an empty argument and quotes only where needed', () => {
   assert.equal(cmdLine(["C:\\Program Files\\claude.cmd", "-p", "--setting-sources", "", "x"]), '"C:\\Program Files\\claude.cmd" -p --setting-sources "" x');
   assert.equal(cmdLine(["C:/a/b.cmd", "--x=1", "a,b", "(y)"]), 'C:/a/b.cmd "--x=1" "a,b" "(y)"');
+  assert.equal(cmdLine(["C:/a/b.cmd", "x"], { quoteFirst: true }), '"C:/a/b.cmd" x', "the program can always be quoted");
+  assert.equal(cmdLine(["C:\\a b\\"]), '"C:\\a b\\\\"', "a trailing backslash cannot escape the closing quote");
 });
 
 test("cmdLine refuses anything cmd.exe would act on, naming MODEL_BUDGET_CLAUDE", () => {
@@ -141,7 +168,7 @@ test("cmdLine refuses anything cmd.exe would act on, naming MODEL_BUDGET_CLAUDE"
 
 test("the cmd.exe route uses empty-mcp.json and passes the empty --setting-sources as \"\"", () => {
   const dir = join(tmp(), "cfg");
-  const how = { cmd: "cmd.exe", prefix: ["/d", "/s", "/c"], viaCmd: "C:\\Users\\a b\\AppData\\Roaming\\npm\\claude.cmd" };
+  const how = { cmd: "cmd.exe", prefix: ["/d", "/s", "/c"], viaCmd: "C:/Users/me/AppData/Roaming/npm/claude.cmd" };
   const plan = spawnPlan(how, { dir });
   const mcp = join(dir, "empty-mcp.json");
   assert.deepEqual(JSON.parse(readFileSync(mcp, "utf8")), { mcpServers: {} });
@@ -151,7 +178,7 @@ test("the cmd.exe route uses empty-mcp.json and passes the empty --setting-sourc
   assert.deepEqual(plan.args.slice(0, 3), ["/d", "/s", "/c"]);
   assert.equal(plan.args.length, 4);
   const line = plan.args[3];
-  assert.ok(line.startsWith('""C:\\Users\\a b\\AppData\\Roaming\\npm\\claude.cmd" -p ') && line.endsWith('"'), line);
+  assert.ok(line.startsWith('""C:/Users/me/AppData/Roaming/npm/claude.cmd" -p ') && line.endsWith('"'), line);
   assert.match(line, / --setting-sources "" --strict-mcp-config /);
   assert.ok(line.includes(` --mcp-config ${/^[\w\-.:\\/]+$/.test(mcp) ? mcp : `"${mcp}"`} --no-session-persistence"`), line);
   assert.ok(!line.includes("mcpServers"));
@@ -188,6 +215,7 @@ test("askClaude through an npm shim with a .js entry (any OS, as Windows would)"
 
 test("askClaude on Windows says not found for a missing .cmd (Node would say EINVAL)", async () => {
   await assert.rejects(askClaude(join(tmp(), "claude.cmd"), { timeoutMs: 2000, platform: "win32", dir: join(tmp(), "cfg") }), /could not find the claude command at .*claude\.cmd/);
+  await assert.rejects(askClaude(join(tmp(), "claude.exe"), { timeoutMs: 2000, platform: "win32", dir: join(tmp(), "cfg") }), /could not find the claude command at .*claude\.exe/, "spawn reports a missing .exe itself");
 });
 
 test("askClaude through cmd.exe with a .bat (real Windows only)", { skip: process.platform === "win32" ? false : "needs cmd.exe" }, async () => {
@@ -198,6 +226,8 @@ test("askClaude through cmd.exe with a .bat (real Windows only)", { skip: proces
   const rl = await askClaude(bat, { timeoutMs: 15000, dir });
   assert.equal(rl.five_hour.utilization, 7);
   assert.ok(existsSync(join(dir, "empty-mcp.json")));
+  const slashes = await askClaude(bat.replace(/\\/g, "/"), { timeoutMs: 15000, dir });
+  assert.equal(slashes.five_hour.utilization, 7, "a forward-slash path (Git Bash style) works too");
 });
 
 // ---------- renames that retry ----------
@@ -220,7 +250,7 @@ test("renameRetry: a rename that fails twice still lands", () => {
 
 test("copyScripts retries busy renames, and a rename that never lands leaves no temp files", () => {
   const dir = tmp();
-  const bin = copyScripts(dir, SRC, { rename: busy("EPERM", 2) });
+  const bin = copyScripts(dir, SRC, { rename: busy("EPERM", 2), tries: 5 });
   assert.equal(bin, join(dir, "bin"));
   for (const f of SCRIPT_FILES) assert.ok(existsSync(join(bin, f)), f);
   assert.ok(existsSync(join(bin, "VERSION")));
@@ -228,6 +258,10 @@ test("copyScripts retries busy renames, and a rename that never lands leaves no 
     throw Object.assign(new Error("held open"), { code: "EACCES" });
   };
   const dir2 = tmp();
-  assert.throws(() => copyScripts(dir2, SRC, { rename: never }), /held open/);
+  assert.throws(() => copyScripts(dir2, SRC, { rename: never, tries: 5 }), /held open/);
   assert.deepEqual(readdirSync(join(dir2, "bin")), [], "no temp files, no lock, no VERSION");
+  let calls = 0;
+  const dir3 = tmp();
+  assert.throws(() => copyScripts(dir3, SRC, { rename: () => { calls++; throw Object.assign(new Error("perm"), { code: "EPERM" }); }, tries: 1 }), /perm/);
+  assert.equal(calls, 1, "one try where the code will not clear (macOS, Linux)");
 });
