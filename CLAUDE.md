@@ -15,8 +15,8 @@ hooks/hooks.json                  seven hooks, exec form (command "node", args [
                                     SubagentStop (async) -> hook-entry.mjs agent-stop
                                     SessionStart startup|resume|compact -> hook-entry.mjs session-start
                                     PreCompact manual|auto -> hook-entry.mjs pre-compact
-skills/agent-budget/SKILL.md      the main skill: how to pick models from the Budget line
-skills/agent-budget/references/fan-out.md   fan-out steps, the checkpoint brief block and the resume brief
+skills/agent-budget/SKILL.md      the main skill: how to pick models from the Budget line; the brief blocks (copied word for word)
+skills/agent-budget/references/fan-out.md   fan-out steps; points to the brief blocks in SKILL.md
 skills/agent-budget/scripts/
   core.mjs                        pure rules: config merge, modes, roles, pace, the line, QUOTES. No I/O.
   history.mjs                     pure: the usage history (4-hour blocks), pattern pace, day check. No I/O.
