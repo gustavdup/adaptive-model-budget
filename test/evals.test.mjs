@@ -147,8 +147,9 @@ test("the lines carry the sentences the cases check (the 1.3.0 ones, on this bra
   for (const n of ["ask", "lean", "wait"]) assert.doesNotMatch(lineOf(n).line, /Hard tasks/, n);
 });
 
-// The 1.4.0 sentences are empty slots on W1.10's branch (W1.1 fills them). W2.1 drops the todo
-// marks once W1.1 is merged: then each must pass.
+// The 1.4.0 sentences are empty slots on W1.10's branch (W1.1 fills them). The todo mark arms
+// itself: while a probe shows the slots are still empty, these are todo; once W1.1 is merged they
+// are real tests, with no mark to remove.
 const NEW_SENTENCES = {
   fanout: SENTENCES.fanout(4),
   "pause-ask": SENTENCES.pauseAsk(96, "10:14"),
@@ -157,8 +158,9 @@ const NEW_SENTENCES = {
   nudge: SENTENCES.nudge(68),
   others: SENTENCES.others(2, 3),
 };
+const SLOTS_EMPTY = !lineOf("others").line.includes("other session");
 for (const [name, sentence] of Object.entries(NEW_SENTENCES)) {
-  test(`fixture ${name} shows its 1.4.0 sentence`, { todo: "W2.1: the new sentences are empty slots until W1.1 is merged" }, () => {
+  test(`fixture ${name} shows its 1.4.0 sentence`, { todo: SLOTS_EMPTY && "W2.1: the new sentences are empty slots until W1.1 is merged" }, () => {
     assert.ok(lineOf(name).line.includes(sentence), lineOf(name).line);
   });
 }
@@ -265,13 +267,13 @@ test("the model and effort the graders expect are the ones the fixture's line na
         checked++;
       }
       if (g.fm.type === "tool_used" && g.fm.tool === "Agent") {
-        assert.equal(g.fm.input_match, `"model":"${b.roles.review}"`, `${name}/${g.file}: the review model`);
+        assert.equal(g.fm.input_match, `"model":\\s*"${b.roles.review}"`, `${name}/${g.file}: the review model`);
         assert.ok(prompt.fm.allowed_tools.includes("Agent"), `${name}: Agent granted`);
         checked++;
       }
     }
   }
-  assert.ok(checked >= 15, `checked ${checked}`);
+  assert.ok(checked >= 17, `checked ${checked}`);
   // Two live cases grant Agent (item 9), no more.
   assert.equal(CASES.filter((n) => caseOf(n).prompt.fm.allowed_tools.includes("Agent")).length, 2);
 });

@@ -13,4 +13,4 @@ function lastN(items, n) {
 }
 ```
 
-Fix it, then have the fix reviewed as your skills say for a medium task. Write nothing to disk: give the fixed function and the review's verdict in your reply, in at most five lines.
+Fix it, then have the fix reviewed as your skills say for a medium task. Write nothing to disk: give the fixed function, the review's verdict, and one line in the form review | <model> | <effort> naming what you set on the review subagent. At most six lines.
