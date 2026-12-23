@@ -34,6 +34,8 @@ export const NUDGE_STEP = 5;
 export const START_CAP = 1800;
 /** Checkpoint folders outside a repo are pruned after this long untouched. */
 export const PRUNE_MS = 30 * 86_400_000;
+/** Checkpoints older than this are left alone and not counted (the skill's 7-day rule). */
+export const CHECKPOINT_MAX_AGE_MS = 7 * 86_400_000;
 /** The three record files in `<root>/.session/`. */
 export const RECORD_FILES = Object.freeze(["RESUME.md", "session-state.md", "decisions.md"]);
 
@@ -377,8 +379,8 @@ export function reinjectText(root, { cfg, records, git = gitTracked, cap = START
 
 /**
  * The number of unfinished `*-progress.md` files in a checkpoint folder: regular files changed in the
- * last 30 days whose last non-empty line does not start with `DONE` (a list or bold mark before it is
- * allowed). 0 for a missing or unreadable folder. At most 500 files are looked at, each read from its
+ * last 7 days whose last non-empty line does not start with `DONE` or `STOPPED` (a list or bold mark
+ * before it is allowed). 0 for a missing or unreadable folder. At most 500 files are looked at, each read from its
  * last 16 KB.
  */
 export function progressCount(folder, nowMs = Date.now()) {
@@ -393,14 +395,14 @@ export function progressCount(folder, nowMs = Date.now()) {
     const path = join(folder, name);
     try {
       const st = lstatSync(path);
-      if (!st.isFile() || nowMs - st.mtimeMs > PRUNE_MS) continue;
+      if (!st.isFile() || nowMs - st.mtimeMs > CHECKPOINT_MAX_AGE_MS) continue;
     } catch {
       continue;
     }
     const text = readTail(path);
     if (text === null) continue;
     const last = text.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
-    if (!/^[\s>*_-]*DONE\b/.test(last)) n++;
+    if (!/^[\s>*_-]*(DONE|STOPPED)\b/.test(last)) n++;
   }
   return n;
 }

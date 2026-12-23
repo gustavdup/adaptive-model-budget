@@ -267,7 +267,7 @@ test("reinjectText stays under its cap with huge files, and strips control chara
 
 // ---------- checkpoints ----------
 
-test("progressCount: files without DONE, in a repo and outside one", () => {
+test("progressCount: files without DONE or STOPPED, under 7 days old, in a repo and outside one", () => {
   const dir = tmp();
   const root = project();
   const f = R.checkpointFolder(join(root), dir);
@@ -279,7 +279,11 @@ test("progressCount: files without DONE, in a repo and outside one", () => {
   writeFileSync(join(f, "W3-progress.md"), "- step 1\nSTOPPED: limit\n");
   writeFileSync(join(f, "W1-notes.md"), "notes\n");
   mkdirSync(join(f, "dir-progress.md"));
-  assert.equal(R.progressCount(f), 2);
+  assert.equal(R.progressCount(f), 1, "DONE and STOPPED both end a checkpoint");
+  writeFileSync(join(f, "W4-progress.md"), "next: step 2\n");
+  const old = new Date(Date.now() - 8 * 86_400_000);
+  utimesSync(join(f, "W4-progress.md"), old, old);
+  assert.equal(R.progressCount(f), 1, "over 7 days old: not counted");
   assert.equal(existsSync(join(root, ".git", "info", "exclude")), false, "counting never touches info/exclude");
 
   const plain = project({ repo: false });

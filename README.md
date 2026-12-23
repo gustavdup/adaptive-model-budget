@@ -218,7 +218,7 @@ Paused or stopped agents come back in one of these ways, whichever comes first:
 1. Claude Code's own continue after the limit resets, when the limit was reached.
 2. A one-shot wake-up that Claude sets at the time on the line (the reset plus a few minutes), if the session has that tool. It fires only while the session is open and idle.
 3. On your next prompt, the line says `5h limit has reset: resume the paused agents from their progress files.` This stays up for up to 7 days, once per project.
-4. When a session starts, the plugin counts checkpoints without `DONE` in this project's checkpoint folder and tells Claude, for example `2 unfinished agent checkpoints in <folder>: ...`.
+4. When a session starts, the plugin counts checkpoints changed in the last 7 days that end without `DONE` or `STOPPED` in this project's checkpoint folder and tells Claude, for example `2 unfinished agent checkpoints in <folder>: ...`.
 
 Claude then starts a fresh agent for each unfinished checkpoint, with a resume brief: read the progress and notes files, go on from the last `next:` line, and redo nothing. The `PAUSE` files are removed after the reset.
 
