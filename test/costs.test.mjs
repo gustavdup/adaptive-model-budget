@@ -8,7 +8,7 @@ import { tempDir } from "./safe-env.mjs";
 import {
   agentCost, costFromResponse, costOf, joinAgentLog, calibrate, calibration, fanoutSlots, parseCosts, parseLog,
   onRefresh, onHook, onAgentCall, agentStop, costCommand, showLines, roleFromDescription, modelFamily,
-  dollarsIn, readingOf, pathHashes, findAgentFile, addSamples, STOP_TRIES, COST_ROUTE,
+  dollarsIn, readingOf, pathHashes, findAgentFile, addSamples, rewriteLog, STOP_TRIES, COST_ROUTE,
 } from "../skills/agent-budget/scripts/costs.mjs";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
 import { resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
@@ -31,7 +31,8 @@ const iso = (ms) => new Date(ms).toISOString();
 const S = (ms) => Math.floor(ms / 1000);
 
 const cfg = (over = {}) => resolveConfig({ transcripts: "on", ...over });
-const ctxFor = (dir, over = {}) => ({ dir, cfg: cfg(), limits: null, history: null, nowMs: T0, env: {}, cwd: dir, platform: process.platform, input: null, args: [], others: null, ...over });
+// env points CLAUDE_CONFIG_DIR into the temp folder, so a test that forgets `projects` never lists real transcripts.
+const ctxFor = (dir, over = {}) => ({ dir, cfg: cfg(), limits: null, history: null, nowMs: T0, env: { CLAUDE_CONFIG_DIR: join(dir, "claude-config") }, cwd: dir, platform: process.platform, input: null, args: [], others: null, ...over });
 
 // ---------- small helpers ----------
 
@@ -187,8 +188,10 @@ test("calibration: stable needs 5 samples whose newest 5 agree within a factor o
   assert.equal(calibration({ cal: [0.5, 0.5, 0.5, 0.5, 0.9] }).stable, true);
   const c = calibration({ cal: [5, 0.5, 0.55, 0.6, 0.5, 0.45], wk: { p5: 30, pw: 3 } });
   assert.equal(c.stable, true);
-  assert.equal(c.ppd, 0.525);
-  assert.ok(Math.abs(c.ppdWeek - 0.0525) < 1e-9);
+  assert.equal(c.ppd, 0.5, "the median of the newest five, the samples that passed");
+  assert.ok(Math.abs(c.ppdWeek - 0.05) < 1e-9);
+  // After a move to a smaller plan the new level is used at once, not held down by older samples.
+  assert.equal(calibration({ cal: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2, 2, 2, 2, 2] }).ppd, 2);
   assert.equal(calibration({ cal: [] }).ppd, null);
 });
 
@@ -352,7 +355,7 @@ test("end to end: kind from the agent hook, cost at the stop, joined at refresh;
   const dir = tempDir();
   const { projects, file } = projectsWith("abc123", [usageLine("m/r", "claude-opus-5-5", iso(T0), { input: 1000, output: 1000 })]);
   onAgentCall(ctxFor(dir, { input: { tool_input: { description: "[build] Secret Project Name", prompt: "TOP SECRET PROMPT" }, tool_response: { agentId: "abc123", status: "completed" } } }));
-  const r = await agentStop(ctxFor(dir, { input: { agent_id: "abc123", agent_transcript_path: file, last_assistant_message: "PRIVATE" } }), { parse, usdOf });
+  const r = await agentStop(ctxFor(dir, { input: { agent_id: "abc123", agent_transcript_path: file, last_assistant_message: "PRIVATE" } }));
   assert.deepEqual(r, { out: "", code: 0 });
   const log = readFileSync(join(dir, "agents.log"), "utf8");
   await onRefresh({ ...ctxFor(dir, { nowMs: T0 + 60_000, limits: limitsAt(T0 + 60_000) }), prev: null, ok: true }, { parse, usdOf, projects });
@@ -369,7 +372,7 @@ test("a stop before the usage is written is retried at refresh, then joined", as
   const dir = tempDir();
   const { projects, file } = projectsWith("late1", []);
   onAgentCall(ctxFor(dir, { input: { tool_input: { description: "[review] x" }, tool_response: { agentId: "late1", status: "completed" } } }));
-  await agentStop(ctxFor(dir, { input: { agent_id: "late1", agent_transcript_path: file } }), { parse, usdOf });
+  await agentStop(ctxFor(dir, { input: { agent_id: "late1", agent_transcript_path: file } }));
   const pending = parseLog(readFileSync(join(dir, "agents.log"), "utf8")).find((l) => l.e === "stop");
   assert.deepEqual([pending.p, pending.s, pending.n], [shortHash("-tmp-some-project"), shortHash("sess-uuid-1"), 0]);
   assert.equal(findAgentFile(projects, pending), file);
@@ -379,13 +382,13 @@ test("a stop before the usage is written is retried at refresh, then joined", as
   await onRefresh({ ...ctxFor(dir, { nowMs: T0 + 60_000 }), limits: null, prev: null, ok: false }, { parse, usdOf, projects });
   const costs = JSON.parse(readFileSync(join(dir, "costs.json"), "utf8"));
   assert.equal(costs.kinds["sonnet/review"].length, 1);
-  assert.equal(parseLog(readFileSync(join(dir, "agents.log"), "utf8")).length, 0);
+  assert.deepEqual(parseLog(readFileSync(join(dir, "agents.log"), "utf8")).map((l) => [l.e, l.role]), [["done", "review"]]);
 });
 
 test("a stop whose transcript never gets usage is dropped after the bounded retries", async () => {
   const dir = tempDir();
   const { projects, file } = projectsWith("never1", []);
-  await agentStop(ctxFor(dir, { input: { agent_id: "never1", agent_transcript_path: file } }), { parse, usdOf });
+  await agentStop(ctxFor(dir, { input: { agent_id: "never1", agent_transcript_path: file } }));
   for (let i = 1; i <= STOP_TRIES; i++) {
     await onRefresh({ ...ctxFor(dir, { nowMs: T0 + i * 60_000 }), prev: null, ok: false }, { parse, usdOf, projects });
     const left = parseLog(readFileSync(join(dir, "agents.log"), "utf8")).filter((l) => l.e === "stop");
@@ -398,7 +401,7 @@ test("transcripts=off: the handlers write nothing and refresh drops costs.json a
   const off = { cfg: cfg({ transcripts: "off" }) };
   const { file } = projectsWith("x1", [usageLine("m", "opus", iso(T0), { output: 10 })]);
   onAgentCall(ctxFor(dir, { ...off, input: { tool_input: { description: "[build]" }, tool_response: { agentId: "x1" } } }));
-  assert.deepEqual(await agentStop(ctxFor(dir, { ...off, input: { agent_id: "x1", agent_transcript_path: file } }), { parse, usdOf }), { out: "", code: 0 });
+  assert.deepEqual(await agentStop(ctxFor(dir, { ...off, input: { agent_id: "x1", agent_transcript_path: file } })), { out: "", code: 0 });
   assert.equal(existsSync(join(dir, "agents.log")), false);
   writeFileSync(join(dir, "agents.log"), "{}\n");
   writeFileSync(join(dir, "costs.json"), "{}\n");
@@ -410,7 +413,7 @@ test("transcripts=off: the handlers write nothing and refresh drops costs.json a
 test("agentStop and onAgentCall ignore bad input", async () => {
   const dir = tempDir();
   for (const input of [null, {}, { agent_id: "../x", agent_transcript_path: "/a/b.jsonl" }, { agent_id: "a", agent_transcript_path: "/etc/passwd" }]) {
-    assert.deepEqual(await agentStop(ctxFor(dir, { input }), { parse, usdOf }), { out: "", code: 0 });
+    assert.deepEqual(await agentStop(ctxFor(dir, { input })), { out: "", code: 0 });
   }
   onAgentCall(ctxFor(dir, { input: { tool_response: { agentId: "a b" } } }));
   onAgentCall(ctxFor(dir, { input: null }));
@@ -464,10 +467,150 @@ test("cost command and show lines", () => {
   assert.match(out, /haiku\/mech .*uses any/);
   assert.match(out, /not stable yet/);
   assert.doesNotMatch(out, /% of 5h/);
-  writeFileSync(join(dir, "costs.json"), JSON.stringify({ v: 1, kinds: { "opus/build": [[1, 10], [2, 20], [3, 30]] }, any: [], cal: [2, 2, 2, 2, 2], wk: { p5: 30, pw: 3 } }));
+  writeFileSync(join(dir, "costs.json"), JSON.stringify({ v: 1, kinds: { "opus/build": [[1, 10], [2, 20], [3, 30]] }, any: [], cal: [2, 2, 2, 2, 2], wl: [[30, 3]] }));
   const stable = costCommand(ctxFor(dir)).out;
   assert.match(stable, /% of 5h\s+% of week/);
   assert.match(stable, /measured\s+4\.0\s+0\.4/);
   assert.match(showLines(ctxFor(dir))[0], /1 of 1 kinds measured.*calibration stable/);
   for (const t of [out, stable, showLines(ctxFor(dir))[0]]) assert.ok(!t.includes("—"), "no em dashes");
+});
+
+// ---------- fix round (R1.5) ----------
+
+const refreshAt = (dir, nowMs, projects, over = {}) => onRefresh({ ...ctxFor(dir, { nowMs, ...over }), prev: null, ok: false }, { parse, usdOf, projects });
+const logOf = (dir) => parseLog(readFileSync(join(dir, "agents.log"), "utf8"));
+
+test("two stops that never get usage do not stop refresh, and the healthy pair still joins", async () => {
+  const dir = tempDir();
+  const { projects } = projectsWith("s1", []);
+  writeFileSync(join(projects, "-tmp-some-project", "sess-uuid-1", "subagents", "agent-s2.jsonl"), "");
+  const p = shortHash("-tmp-some-project");
+  const sh = shortHash("sess-uuid-1");
+  const t = S(T0);
+  writeFileSync(join(dir, "agents.log"), [
+    { t, e: "stop", id: "s1", p, s: sh, n: 0 },
+    { t, e: "stop", id: "s2", p, s: sh, n: 0 },
+  ].map((l) => JSON.stringify(l)).join("\n") + "\n");
+  for (let i = 1; i <= STOP_TRIES + 2; i++) {
+    if (i === STOP_TRIES) {
+      const more = [{ t: S(T0 + i * 60_000), e: "kind", id: "ok1", role: "plan" }, { t: S(T0 + i * 60_000), e: "cost", id: "ok1", model: "opus", usd: 1, min: 2, tok: 5 }];
+      writeFileSync(join(dir, "agents.log"), readFileSync(join(dir, "agents.log"), "utf8") + more.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    }
+    await refreshAt(dir, T0 + i * 60_000, projects);
+    const stops = logOf(dir).filter((l) => l.e === "stop");
+    assert.equal(stops.length, i < STOP_TRIES ? 2 : 0, `after ${i} refreshes`);
+  }
+  assert.equal(JSON.parse(readFileSync(join(dir, "costs.json"), "utf8")).kinds["opus/plan"].length, 1);
+});
+
+test("a stop is not priced until it has settled, so a usage line written after the stop counts", async () => {
+  const dir = tempDir();
+  const { projects, file } = projectsWith("part1", [usageLine("k1", "claude-opus-5-5", iso(T0 - 60_000), { output: 1000 })]);
+  onAgentCall(ctxFor(dir, { input: { tool_input: { description: "[build]" }, tool_response: { agentId: "part1", status: "completed" } } }));
+  await agentStop(ctxFor(dir, { input: { agent_id: "part1", agent_transcript_path: file } }));
+  assert.deepEqual(logOf(dir).map((l) => l.e), ["kind", "stop"], "the hook only records the stop");
+  await refreshAt(dir, T0 + 30_000, projects);
+  assert.deepEqual(logOf(dir).filter((l) => l.e === "stop").map((l) => l.n), [0], "too young: not priced, no try counted");
+  writeFileSync(file, `${readFileSync(file, "utf8")}${usageLine("k2", "claude-opus-5-5", iso(T0), { output: 2000 })}\n`);
+  await refreshAt(dir, T0 + 90_000, projects);
+  const costs = JSON.parse(readFileSync(join(dir, "costs.json"), "utf8"));
+  assert.ok(Math.abs(costs.kinds["opus/build"][0][0] - usdOf({ model: "opus", output: 3000 })) < 1e-3);
+});
+
+test("a continued agent counts only its increase, with its own role and minutes", async () => {
+  const dir = tempDir();
+  const { projects, file } = projectsWith("cont1", [JSON.stringify({ type: "user", timestamp: iso(T0) }), usageLine("k1", "claude-opus-5-5", iso(T0 + 10 * 60_000), { output: 2000 })]);
+  onAgentCall(ctxFor(dir, { input: { tool_input: { description: "[build]" }, tool_response: { agentId: "cont1", status: "completed" } } }));
+  await agentStop(ctxFor(dir, { nowMs: T0 + 10 * 60_000, input: { agent_id: "cont1", agent_transcript_path: file } }));
+  await refreshAt(dir, T0 + 12 * 60_000, projects);
+  // An hour later the agent is continued: more lines in the same transcript, a second stop, no new kind line.
+  writeFileSync(file, `${readFileSync(file, "utf8")}${JSON.stringify({ type: "user", timestamp: iso(T0 + 70 * 60_000) })}\n${usageLine("k2", "claude-opus-5-5", iso(T0 + 75 * 60_000), { output: 3000 })}\n`);
+  await agentStop(ctxFor(dir, { nowMs: T0 + 75 * 60_000, input: { agent_id: "cont1", agent_transcript_path: file } }));
+  await refreshAt(dir, T0 + 77 * 60_000, projects);
+  const costs = JSON.parse(readFileSync(join(dir, "costs.json"), "utf8"));
+  const a = usdOf({ model: "opus", output: 2000 });
+  const b = usdOf({ model: "opus", output: 3000 });
+  const k = costs.kinds["opus/build"];
+  assert.equal(k.length, 2);
+  assert.ok(Math.abs(k[0][0] - a) < 1e-3 && Math.abs(k[1][0] - b) < 1e-3, JSON.stringify(k));
+  assert.deepEqual([k[0][1], k[1][1]], [10, 5]);
+  assert.ok(Math.abs(costs.ag.reduce((s, r) => s + r[2], 0) - (a + b)) < 1e-3, "calibration dollars are the real spend");
+  // A third stop with nothing new adds nothing.
+  await agentStop(ctxFor(dir, { nowMs: T0 + 80 * 60_000, input: { agent_id: "cont1", agent_transcript_path: file } }));
+  await refreshAt(dir, T0 + 82 * 60_000, projects);
+  assert.equal(JSON.parse(readFileSync(join(dir, "costs.json"), "utf8")).kinds["opus/build"].length, 2);
+});
+
+test("a stop older than 6 hours is dropped without a read; duplicate stops of one id count once", async () => {
+  const dir = tempDir();
+  const { projects } = projectsWith("dup1", [usageLine("k", "opus", iso(T0), { output: 10 })]);
+  const p = shortHash("-tmp-some-project");
+  const sh = shortHash("sess-uuid-1");
+  writeFileSync(join(dir, "agents.log"), [
+    { t: S(T0) - 7 * 3600, e: "stop", id: "old1", p, s: sh, n: 0 },
+    { t: S(T0), e: "stop", id: "dup1", p, s: sh, n: 0 },
+    { t: S(T0), e: "stop", id: "dup1", p, s: sh, n: 1 },
+  ].map((l) => JSON.stringify(l)).join("\n") + "\n");
+  await refreshAt(dir, T0 + 31 * 60_000, projects);
+  assert.equal(JSON.parse(readFileSync(join(dir, "costs.json"), "utf8")).any.length, 1);
+  assert.ok(!logOf(dir).some((l) => l.id === "old1"));
+});
+
+test("the log rewrite keeps lines a hook appended meanwhile", () => {
+  const dir = tempDir();
+  const path = join(dir, "agents.log");
+  writeFileSync(path, `${JSON.stringify({ t: 1, e: "prompt", s: "0123abcd" })}\n`);
+  const size = statSync(path).size;
+  writeFileSync(path, `${readFileSync(path, "utf8")}${JSON.stringify({ t: 2, e: "kind", id: "late", role: "mech" })}\n`);
+  rewriteLog(path, [{ t: 1, e: "kind", id: "kept", role: "plan" }], size);
+  assert.deepEqual(parseLog(readFileSync(path, "utf8")).map((l) => l.id), ["kept", "late"]);
+});
+
+test("prompts closer than a minute apart are kept as one at the rewrite", () => {
+  const t = S(T0) - 600;
+  const r = joinAgentLog([0, 10, 50, 70, 200].map((d) => ({ t: t + d, e: "prompt", s: "0123abcd" })), T0);
+  assert.deepEqual(r.keep.map((l) => l.t - t), [0, 70, 200]);
+  assert.equal(r.prompts.length, 5);
+});
+
+test("agentCost keeps the highest numbers per key, so a shrinking repeat adds nothing", async () => {
+  const d = tempDir();
+  const f = join(d, "a.jsonl");
+  writeFileSync(f, [400, 100, 400].map((o) => usageLine("k", "opus", iso(T0), { output: o })).join("\n") + "\n");
+  assert.equal((await agentCost(f, parse, { usdOf })).tok, 400);
+});
+
+test("calibrate: weekly sums add both or neither; an old span start or a broken busyIn gives no sample", () => {
+  const ag = [agent(15, 15, 1)];
+  const s = run([rd(0, 10), rd(15, 13, { weekReset: WRESET + 6 * 86400 })], ag);
+  assert.deepEqual(s.cal, [3]);
+  assert.deepEqual(s.wk, { p5: 0, pw: 0 });
+  const ok = run([rd(0, 10), rd(15, 30)], [agent(15, 15, 2)]);
+  assert.deepEqual(ok.wk, { p5: 20, pw: 2 });
+  assert.deepEqual(run([rd(0, 10), rd(15, 13)], ag, () => NaN).cal, []);
+  // The start reading is older than the prompts the log keeps: the span cannot be checked.
+  let c = parseCosts(null);
+  c = calibrate(c, rd(0, 10), null, []);
+  c = calibrate(c, rd(15, 10), null, ag);
+  c = calibrate(c, rd(15 + 6 * 60 + 30, 13), null, []);
+  c = calibrate(c, rd(15 + 8 * 60, 13), null, []);
+  assert.deepEqual(c.cal, []);
+});
+
+test("costs.json stays under 10 KB in the worst case (widest values, every list full)", () => {
+  const big = () => [999.999, 1439.9];
+  const roles = ["plan", "build", "review", "check", "mech", "any"];
+  const kinds = {};
+  for (const m of ["fable", "opus", "sonnet", "haiku"]) for (const r of roles) kinds[`${m}/${r}`] = Array.from({ length: 15 }, (_, i) => big(i));
+  const raw = {
+    v: 1, kinds, any: Array.from({ length: 15 }, (_, i) => big(i)), cal: Array.from({ length: 15 }, () => 123.4567),
+    wl: Array.from({ length: 15 }, () => [100, 100]),
+    rd: Array.from({ length: 60 }, (_, i) => [1766400000 + i, 100, 1766500000, 100, 1767000000, 1]),
+    ag: Array.from({ length: 80 }, (_, i) => [1766400000 + i, 1439.9, 999.999]), cu: 1766400000, updated: "2026-12-22T10:00:00.000Z",
+  };
+  const parsed = parseCosts(raw);
+  assert.equal(Object.keys(parsed.kinds).length, 24);
+  const bytes = Buffer.byteLength(`${JSON.stringify(parsed)}\n`);
+  assert.ok(bytes < 10 * 1024, `${bytes} bytes`);
+  assert.equal(parseCosts({ v: 1, any: [[1000.5, 1], [1, 1440]] }).any.length, 0, "values past the bounds are dropped");
 });

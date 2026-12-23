@@ -5,10 +5,12 @@
 // agents.log holds events only, never a description, prompt or path:
 //   {t, e:"prompt", s}                  the hook, on each user prompt (s: short hash of the session id)
 //   {t, e:"kind", id, role}             the agent hook, from the description's role tag
-//   {t, e:"cost", id, model, usd, min, tok}   the agent stop
-//   {t, e:"stop", id, p, s, n}          an agent stop whose transcript had no usage yet: retried by
-//                                       refresh (p, s: short hashes of the project and session folder
-//                                       names, so the file can be found again without storing a path)
+//   {t, e:"cost", id, model, usd, min, tok}   refresh, when it prices a settled stop
+//   {t, e:"stop", id, p, s, n}          an agent stop, priced by refresh once the transcript has settled
+//                                       (p, s: short hashes of the project and session folder names, so
+//                                       the file is found again without storing a path; n: empty tries)
+//   {t, e:"done", id, role, usd, tok, end}   what was counted for an agent so far (refresh), so a
+//                                       continued agent (same id, same transcript) counts only its increase
 // `t` is epoch seconds. costs.json keeps the measured kinds, the calibration and its working state.
 
 import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
@@ -44,14 +46,20 @@ const SETTLE_S = 60 * 60;
 /** A span never runs longer than this: prompts are kept 6 hours in the log. */
 const MAX_SPAN_S = 4 * 60 * 60;
 /** Readings and agent runs kept for calibration. */
-const KEEP_RD_S = 8 * 60 * 60;
-const MAX_RD = 48;
-const MAX_AG = 60;
+const KEEP_RD_S = 6 * 60 * 60;
+/** Readings that start a span must be this much younger than the log's 6 hours of prompts. */
+const PROMPT_MARGIN_S = 10 * 60;
+const MAX_RD = 34;
+const MAX_AG = 40;
 /** Log rules: unjoined lines are kept this long; a cost with no kind line is joined as "any" after JOIN_ANY_S. */
 const LOG_KEEP_S = 6 * 60 * 60;
 const JOIN_ANY_S = 30 * 60;
 /** A stop with no usage yet is retried at this many refreshes, then dropped. */
 export const STOP_TRIES = 3;
+/** A stop is priced only once it is this old: at SubagentStop the transcript may lack its last lines (T2). */
+export const STOP_SETTLE_S = 60;
+/** Prompts closer together than this are kept as one at the log rewrite. */
+const PROMPT_GAP_S = 60;
 /** Fan-out: the reserve kept back, the smallest agent cost counted, the fixed slots before calibration. */
 const RESERVE = 0.85;
 const MIN_COST_POINTS = 0.25;
@@ -93,18 +101,24 @@ const timeOf = (at) => {
 };
 const TS_RE = /"timestamp":"([^"]{10,40})"/;
 
+/** Keys remembered per file for the growing-repeat rule (as the transcript scan does). */
+const MEMORY_KEYS = 64;
+
 /**
  * Stream one agent transcript with the injected parser (`usageFromLine`): tokens per model, priced.
- * A streamed reply written several times with growing numbers counts once, at its final numbers: each
- * repeat of a key adds only its increase per field. Only model ids, times and token counts are read.
- * Returns { model, usd, min, tok, t } (t: the last usage time in ms, or null), or null when unreadable.
- * `usdOf` is injectable for tests; it defaults to the price table.
+ * A streamed reply written several times with growing numbers counts once, at its highest numbers:
+ * each repeat of a key adds only what passes the highest seen so far, per field (the newest 64 keys).
+ * Only model ids, times and token counts are read.
+ * Returns { model, usd, min, tok, t, minAfter } or null when unreadable. `t` is the last usage time
+ * (ms) or null. `minAfter` is the minutes from the first line after `after` (ms) to the last usage: the
+ * active time of a continued agent. `usdOf` is injectable for tests; it defaults to the price table.
  */
-export async function agentCost(path, parse, { usdOf = priceUsd } = {}) {
+export async function agentCost(path, parse, { usdOf = priceUsd, after = null } = {}) {
   if (typeof path !== "string" || typeof parse !== "function") return null;
   const perModel = new Map();
   const memory = new Map();
   let first = null;
+  let firstAfter = null;
   let last = null;
   const ok = await new Promise((resolve) => {
     let stream;
@@ -117,9 +131,13 @@ export async function agentCost(path, parse, { usdOf = priceUsd } = {}) {
     const rl = createInterface({ input: stream, crlfDelay: Infinity });
     rl.on("error", () => resolve(false));
     rl.on("line", (line) => {
-      if (first === null) {
+      if (first === null || (after !== null && firstAfter === null)) {
         const m = TS_RE.exec(line);
-        if (m) first = timeOf(m[1]);
+        const ts = m ? timeOf(m[1]) : null;
+        if (ts !== null) {
+          if (first === null) first = ts;
+          if (after !== null && firstAfter === null && ts > after) firstAfter = ts;
+        }
       }
       if (!line.includes('"usage"')) return;
       let entries;
@@ -130,21 +148,33 @@ export async function agentCost(path, parse, { usdOf = priceUsd } = {}) {
       }
       if (!Array.isArray(entries)) return;
       const key = typeof entries[0]?.key === "string" ? entries[0].key : null;
-      const before = key ? memory.get(key) : null;
+      const seen = (key && memory.get(key)) || [];
       entries.forEach((e, i) => {
         if (!isObj(e)) return;
         const model = typeof e.model === "string" ? e.model : "other";
-        const prev = before?.[i];
+        const prev = seen[i] && seen[i].model === model ? seen[i] : null;
         const t = perModel.get(model) ?? Object.fromEntries(FIELDS.map((f) => [f, 0]));
-        for (const f of FIELDS) t[f] += Math.max(0, num0(e[f]) - (prev && prev.model === model ? num0(prev[f]) : 0));
+        const high = { model };
+        for (const f of FIELDS) {
+          const v = num0(e[f]);
+          const was = prev ? prev[f] : 0;
+          t[f] += Math.max(0, v - was);
+          high[f] = Math.max(v, was);
+        }
         perModel.set(model, t);
+        seen[i] = high;
         const at = timeOf(e.at);
         if (at !== null) {
           if (first === null) first = at;
+          if (after !== null && firstAfter === null && at > after) firstAfter = at;
           if (last === null || at > last) last = at;
         }
       });
-      if (key) memory.set(key, entries);
+      if (key) {
+        memory.delete(key);
+        memory.set(key, seen);
+        if (memory.size > MEMORY_KEYS) memory.delete(memory.keys().next().value);
+      }
     });
     rl.on("close", () => resolve(true));
   });
@@ -159,8 +189,8 @@ export async function agentCost(path, parse, { usdOf = priceUsd } = {}) {
     tok += FIELDS.reduce((s, f) => s + t[f], 0);
     if (u > topUsd) [top, topUsd] = [model, u];
   }
-  const min = first !== null && last !== null && last > first ? (last - first) / 60_000 : 0;
-  return { model: modelFamily(top), usd: round(usd, 4), min: round(min, 1), tok, t: last };
+  const span = (from) => (from !== null && last !== null && last > from ? round((last - from) / 60_000, 1) : 0);
+  return { model: modelFamily(top), usd: round(usd, 4), min: span(first), tok, t: last, minAfter: span(firstAfter) };
 }
 
 /** Cost from a PostToolUse tool_response (route 1). Covers the final request only (T2). null when it has none. */
@@ -180,8 +210,13 @@ export function costFromResponse(resp, { usdOf = priceUsd } = {}) {
 
 // ---------- costs.json ----------
 
-const emptyCosts = () => ({ v: 1, kinds: {}, any: [], cal: [], wk: { p5: 0, pw: 0 }, rd: [], ag: [], cu: 0, updated: null });
-const pairOk = (p) => Array.isArray(p) && p.length === 2 && p.every((n) => isNum(n) && n >= 0 && n < 1e6);
+const emptyCosts = () => ({ v: 1, kinds: {}, any: [], cal: [], wk: { p5: 0, pw: 0 }, wl: [], rd: [], ag: [], cu: 0, updated: null });
+/** The weekly sums over the kept span gains: wl holds [5h points, weekly points] per sample with both. */
+const sumsOf = (wl) => ({ p5: round(wl.reduce((a, x) => a + x[0], 0), 2), pw: round(wl.reduce((a, x) => a + x[1], 0), 2) });
+/** Stored samples are bounded (dollars under 1000, minutes under a day), so costs.json stays under 10 KB (tested). */
+const MAX_USD = 999.999;
+const MAX_MIN = 1439.9;
+const pairOk = (p) => Array.isArray(p) && p.length === 2 && isNum(p[0]) && p[0] >= 0 && p[0] <= MAX_USD && isNum(p[1]) && p[1] >= 0 && p[1] <= MAX_MIN;
 const KIND_RE = /^(fable|opus|sonnet|haiku|other)\/(plan|build|review|check|mech|any)$/;
 
 /** The shape-checked costs.json content, or an empty one. Bad parts are dropped, never thrown on. */
@@ -198,11 +233,13 @@ export function parseCosts(raw) {
   }
   if (Array.isArray(raw.any)) out.any = raw.any.filter(pairOk).slice(-KEEP);
   if (Array.isArray(raw.cal)) out.cal = raw.cal.filter((n) => isNum(n) && n > 0 && n < 1e6).slice(-KEEP);
-  if (isObj(raw.wk) && isNum(raw.wk.p5) && isNum(raw.wk.pw) && raw.wk.p5 >= 0 && raw.wk.pw >= 0) out.wk = { p5: raw.wk.p5, pw: raw.wk.pw };
+  // wk is always the sums over wl, the newest 15 span gains that had both a 5h and a weekly gain.
+  if (Array.isArray(raw.wl)) out.wl = raw.wl.filter((x) => Array.isArray(x) && x.length === 2 && x.every((n) => isNum(n) && n >= 0 && n <= 100)).slice(-KEEP);
+  out.wk = sumsOf(out.wl);
   // rd: [t, five %, five reset, week %, week reset, held 0/1] (times in epoch seconds).
   if (Array.isArray(raw.rd)) out.rd = raw.rd.filter((r) => Array.isArray(r) && r.length === 6 && r.every(isNum)).slice(-MAX_RD);
   // ag: [end t, minutes, usd].
-  if (Array.isArray(raw.ag)) out.ag = raw.ag.filter((r) => Array.isArray(r) && r.length === 3 && r.every((n) => isNum(n) && n >= 0)).slice(-MAX_AG);
+  if (Array.isArray(raw.ag)) out.ag = raw.ag.filter((r) => Array.isArray(r) && r.length === 3 && r.every((n) => isNum(n) && n >= 0) && r[1] <= MAX_MIN && r[2] <= MAX_USD).slice(-MAX_AG);
   if (isNum(raw.cu) && raw.cu >= 0) out.cu = raw.cu;
   if (typeof raw.updated === "string" && raw.updated.length <= 30) out.updated = raw.updated;
   return out;
@@ -214,7 +251,9 @@ export function calibration(costs) {
   const newest = cal.slice(-STABLE_MIN);
   const m = median(newest);
   const stable = cal.length >= STABLE_MIN && m > 0 && newest.every((x) => x >= m / STABLE_FACTOR && x <= m * STABLE_FACTOR);
-  const ppd = stable ? median(cal) : null;
+  // The value used is the median of the newest five, the samples that passed the check: after a plan
+  // change, older samples must not hold it at the old level.
+  const ppd = stable ? m : null;
   const wk = costs?.wk;
   const ppdWeek = stable && wk && wk.p5 > 0 ? (ppd * wk.pw) / wk.p5 : null;
   return { stable, ppd, ppdWeek, n: cal.length };
@@ -252,7 +291,7 @@ export function addSamples(costs, joined) {
   for (const j of joined) {
     const k = `${j.model}/${j.role}`;
     if (!KIND_RE.test(k)) continue;
-    const pair = [round(j.usd, 4), round(j.min, 1)];
+    const pair = [Math.min(MAX_USD, round(j.usd, 3)), Math.min(MAX_MIN, round(j.min, 1))];
     c.kinds[k] = [...(c.kinds[k] ?? []), pair].slice(-KEEP);
     c.any = [...c.any, pair].slice(-KEEP);
   }
@@ -278,6 +317,8 @@ const validLine = (o) => {
       return typeof o.id === "string" && ID_RE.test(o.id) && KIND_RE.test(`${o.model}/any`) && isNum(o.usd) && o.usd >= 0 && isNum(o.min) && o.min >= 0;
     case "stop":
       return typeof o.id === "string" && ID_RE.test(o.id) && HASH_RE.test(o.p) && HASH_RE.test(o.s) && Number.isInteger(o.n) && o.n >= 0;
+    case "done":
+      return typeof o.id === "string" && ID_RE.test(o.id) && (o.role === undefined || ["any", ...ROLE_TAGS].includes(o.role)) && isNum(o.usd) && o.usd >= 0 && isNum(o.tok) && o.tok >= 0 && isNum(o.end);
     default:
       return false;
   }
@@ -298,44 +339,54 @@ export function parseLog(text) {
 
 /**
  * Join "kind" and "cost" lines by id, in either order. Returns:
- * - joined: [{ id, role, model, usd, min, tok, t }], one per agent with a cost;
- * - keep: the lines to keep (unjoined kinds and costs, stops, prompts), each under 6 hours old;
+ * - joined: [{ id, role, model, usd, min, tok, t }], one per cost line;
+ * - keep: the lines to keep (unjoined kinds and costs, stops, done lines, prompts), each under 6
+ *   hours old, prompts closer than a minute apart kept as one;
  * - prompts: prompt times (epoch seconds); stops: the pending stop lines.
- * A cost with no kind line after 30 minutes is joined as role "any".
+ * A cost for an agent already counted (a "done" line with its role) joins at once with that role: it
+ * is a continued agent's increase. A cost with no kind line after 30 minutes is joined as role "any".
  */
 export function joinAgentLog(lines, nowMs) {
   const now = nowS(nowMs);
   const kinds = new Map();
-  const costs = new Map();
-  const keep = [];
+  const costs = [];
   const prompts = [];
   const stops = new Map();
+  const done = new Map();
   for (const o of lines) {
     if (!validLine(o) || now - o.t > LOG_KEEP_S) continue;
     if (o.e === "kind") kinds.set(o.id, o);
-    else if (o.e === "cost") costs.set(o.id, o);
+    else if (o.e === "cost") costs.push(o);
     else if (o.e === "stop") stops.set(o.id, o);
-    else if (o.e === "prompt") {
-      prompts.push(o.t);
-      keep.push(o);
-    }
+    else if (o.e === "done") done.set(o.id, { ...o });
+    else if (o.e === "prompt") prompts.push(o);
   }
+  const keep = [];
   const joined = [];
-  for (const [id, c] of costs) {
-    const k = kinds.get(id);
-    stops.delete(id);
-    if (k || now - c.t >= JOIN_ANY_S) {
-      joined.push({ id, role: k?.role ?? "any", model: c.model, usd: c.usd, min: c.min, tok: c.tok ?? 0, t: c.t });
-      kinds.delete(id);
+  for (const c of costs) {
+    const k = kinds.get(c.id);
+    const d = done.get(c.id);
+    const role = k?.role ?? d?.role;
+    if (role || now - c.t >= JOIN_ANY_S) {
+      joined.push({ id: c.id, role: role ?? "any", model: c.model, usd: c.usd, min: c.min, tok: c.tok ?? 0, t: c.t });
+      kinds.delete(c.id);
+      if (d) d.role = role ?? "any";
     } else keep.push(c);
   }
+  prompts.sort((a, b) => a.t - b.t);
+  let lastKept = -Infinity;
+  for (const p of prompts) {
+    if (p.t - lastKept < PROMPT_GAP_S) continue;
+    keep.push(p);
+    lastKept = p.t;
+  }
   for (const k of kinds.values()) keep.push(k);
-  for (const s of stops.values()) keep.push(s);
+  for (const st of stops.values()) keep.push(st);
+  for (const d of done.values()) keep.push(d);
   keep.sort((a, b) => a.t - b.t);
-  return { joined, keep, prompts, stops: [...stops.values()] };
+  return { joined, keep, prompts: prompts.map((p) => p.t), stops: [...stops.values()] };
 }
 
-/** The log's last 16 KB as text plus the size it was read at, or null. */
 function readLogTail(path, cap = READ_CAP) {
   let fd;
   try {
@@ -389,7 +440,7 @@ function readFrom(path, from) {
 }
 
 /** Rewrite the log to `lines` (temp file and rename), keeping any line a hook appended meanwhile. */
-function rewriteLog(path, lines, readSize) {
+export function rewriteLog(path, lines, readSize) {
   let text = lines.map((l) => JSON.stringify(l)).join("\n");
   if (text) text += "\n";
   const late = parseLog(readFrom(path, readSize));
@@ -446,7 +497,7 @@ export function dollarsIn(ag, a, b) {
  * is an hour old, so a cost line retried later still counts.
  */
 export function calibrate(state, reading, prev, agents = [], busyIn = null) {
-  const s = { ...state, rd: [...(state.rd ?? [])], ag: [...(state.ag ?? [])], cal: [...(state.cal ?? [])], wk: { ...(state.wk ?? { p5: 0, pw: 0 }) } };
+  const s = { ...state, rd: [...(state.rd ?? [])], ag: [...(state.ag ?? [])], cal: [...(state.cal ?? [])], wl: [...(state.wl ?? [])] };
   const row = (r) => [r.t, r.five, r.fiveReset, r.week, r.weekReset, r.held ? 1 : 0];
   if (prev && !s.rd.length) s.rd.push(row(prev));
   if (reading && (!s.rd.length || reading.t > s.rd[s.rd.length - 1][0])) s.rd.push(row(reading));
@@ -454,7 +505,7 @@ export function calibrate(state, reading, prev, agents = [], busyIn = null) {
   for (const a of agents) {
     if (!isObj(a) || !isNum(a.t)) continue;
     if (a.e === "prompt") prompts.push(a.t);
-    else if (isNum(a.usd) && a.usd >= 0) s.ag.push([a.t, isNum(a.min) && a.min >= 0 ? a.min : 0, a.usd]);
+    else if (isNum(a.usd) && a.usd >= 0) s.ag.push([a.t, isNum(a.min) && a.min >= 0 ? Math.min(MAX_MIN, round(a.min, 1)) : 0, Math.min(MAX_USD, round(a.usd, 3))]);
   }
   if (!s.rd.length) return s;
   const latest = s.rd[s.rd.length - 1][0];
@@ -466,7 +517,9 @@ export function calibrate(state, reading, prev, agents = [], busyIn = null) {
     const b = s.rd[j];
     if (b[0] > latest - SETTLE_S) break;
     const a = s.rd[start];
-    if (a[5] || b[5] || !sameWindowS(a[2], b[2]) || b[1] < a[1] || b[0] - a[0] > MAX_SPAN_S || prompts.some((p) => p > a[0] && p <= b[0])) {
+    // A span whose start is older than the prompts the log keeps cannot be checked for prompts: restart.
+    const unchecked = a[0] < latest - (LOG_KEEP_S - PROMPT_MARGIN_S);
+    if (unchecked || a[5] || b[5] || !sameWindowS(a[2], b[2]) || b[1] < a[1] || b[0] - a[0] > MAX_SPAN_S || prompts.some((p) => p > a[0] && p <= b[0])) {
       start = j;
       continue;
     }
@@ -475,18 +528,21 @@ export function calibrate(state, reading, prev, agents = [], busyIn = null) {
     const usd = dollarsIn(s.ag, a[0], b[0]);
     let busy = 0;
     try {
-      busy = typeof busyIn === "function" ? Number(busyIn(a[0] * 1000, b[0] * 1000)) || 0 : 0;
+      // null busyIn means no other sessions (the handler contract); a broken answer counts as busy.
+      const n = typeof busyIn === "function" ? Number(busyIn(a[0] * 1000, b[0] * 1000)) : 0;
+      busy = Number.isFinite(n) ? n : 2;
     } catch {
       busy = 2;
     }
     if (usd >= USD_MIN && busy < 2) {
       s.cal = [...s.cal, round(gain / usd, 4)].slice(-KEEP);
-      s.wk.p5 = round(s.wk.p5 + gain, 2);
-      if (a[3] >= 0 && b[3] >= a[3] && sameWindowS(a[4], b[4])) s.wk.pw = round(s.wk.pw + (b[3] - a[3]), 2);
+      // Both sums or neither: a span without a weekly gain in one window adds nothing to them.
+      if (a[3] >= 0 && b[3] >= a[3] && sameWindowS(a[4], b[4])) s.wl = [...s.wl, [gain, b[3] - a[3]]].slice(-KEEP);
     }
     start = j;
   }
   s.cu = s.rd[start][0];
+  s.wk = sumsOf(s.wl);
   return s;
 }
 
@@ -568,8 +624,47 @@ export function pathHashes(path) {
 const parserOf = (opts) => opts?.parse ?? usageFromLine;
 
 /**
- * Handler, under refresh.lock: retry pending stops, join the log, add samples, calibrate on a good
- * reading, write costs.json and rewrite the log. With transcripts=off it drops both files.
+ * Price the pending stops whose transcript has settled (STOP_SETTLE_S old). A stop with usage becomes a
+ * cost line; one already counted (a continued agent) adds only the increase since its "done" line. A
+ * stop with no usage counts one try; after STOP_TRIES, or 6 hours, it is dropped. Returns new lines.
+ */
+async function settleStops(lines, nowMs, { parse, usdOf, projects }) {
+  const now = nowS(nowMs);
+  const stops = new Map();
+  const done = new Map();
+  const rest = [];
+  for (const l of lines) {
+    if (l.e === "stop") stops.set(l.id, stops.has(l.id) ? { ...l, n: Math.max(l.n, stops.get(l.id).n) } : l);
+    else if (l.e === "done") done.set(l.id, l);
+    else rest.push(l);
+  }
+  const out = [...rest];
+  for (const st of stops.values()) {
+    if (now - st.t > LOG_KEEP_S) continue;
+    if (now - st.t < STOP_SETTLE_S) {
+      out.push(st);
+      continue;
+    }
+    const d = done.get(st.id);
+    const file = findAgentFile(projects, st);
+    const c = file ? await agentCost(file, parse, { usdOf, after: d ? d.end * 1000 : null }).catch(() => null) : null;
+    if (!c || c.tok <= 0) {
+      if (st.n + 1 < STOP_TRIES) out.push({ ...st, n: st.n + 1 });
+      continue;
+    }
+    const end = c.t ? nowS(c.t) : st.t;
+    const tok = c.tok - (d?.tok ?? 0);
+    if (tok > 0) out.push({ t: end, e: "cost", id: st.id, model: c.model, usd: round(Math.max(0, c.usd - (d?.usd ?? 0)), 4), min: d ? c.minAfter : c.min, tok });
+    done.set(st.id, { t: now, e: "done", id: st.id, ...(d?.role ? { role: d.role } : {}), usd: c.usd, tok: c.tok, end });
+  }
+  for (const d of done.values()) out.push(d);
+  return out;
+}
+
+/**
+ * Handler, under refresh.lock: price settled stops, join the log, add samples, calibrate on a good
+ * reading, rewrite the log, then write costs.json (a failed rewrite then loses samples rather than
+ * counting them twice). With transcripts=off it drops both files.
  * `opts` (tests): { parse, usdOf, projects }.
  */
 export async function onRefresh(ctx, opts = {}) {
@@ -580,32 +675,20 @@ export async function onRefresh(ctx, opts = {}) {
   }
   const path = logPath(dir);
   const tail = readLogTail(path) ?? { text: "", size: 0 };
-  const lines = parseLog(tail.text);
   const nowMs = ctx.nowMs ?? Date.now();
-  // Retry stops whose transcript had no usage yet. Bounded: STOP_TRIES refreshes, then dropped.
-  const stops = lines.filter((l) => l.e === "stop");
-  if (stops.length) {
-    const parse = parserOf(opts);
-    const projects = opts.projects ?? projectsDir(ctx.env ?? process.env);
-    for (const st of stops) {
-      if (lines.some((l) => l.e === "cost" && l.id === st.id)) continue;
-      const file = findAgentFile(projects, st);
-      const c = file ? await agentCost(file, parse, { usdOf: opts.usdOf ?? priceUsd }).catch(() => null) : null;
-      const idx = lines.indexOf(st);
-      if (c && c.tok > 0) lines[idx] = { t: c.t ? nowS(c.t) : st.t, e: "cost", id: st.id, model: c.model, usd: c.usd, min: c.min, tok: c.tok };
-      else if (st.n + 1 >= STOP_TRIES) lines[idx] = null;
-      else lines[idx] = { ...st, n: st.n + 1 };
-    }
+  let lines = parseLog(tail.text);
+  if (lines.some((l) => l.e === "stop")) {
+    lines = await settleStops(lines, nowMs, { parse: parserOf(opts), usdOf: opts.usdOf ?? priceUsd, projects: opts.projects ?? projectsDir(ctx.env ?? process.env) });
   }
-  const { joined, keep, prompts } = joinAgentLog(lines.filter(Boolean), nowMs);
+  const { joined, keep, prompts } = joinAgentLog(lines, nowMs);
   let costs = addSamples(loadCosts(dir), joined);
   const runs = joined.map((j) => ({ t: j.t, min: j.min, usd: j.usd }));
   const reading = ctx.ok ? readingOf(ctx.limits) : null;
   const busy = typeof ctx.others?.busyIn === "function" ? ctx.others.busyIn : null;
   costs = calibrate(costs, reading, ctx.ok ? readingOf(ctx.prev) : null, [...runs, ...prompts.map((t) => ({ t, e: "prompt" }))], busy);
   costs.updated = new Date(nowMs).toISOString();
-  writeAtomic(costsPath(dir), costs, { compact: true });
   if (existsSync(path) || keep.length) rewriteLog(path, keep, tail.size);
+  writeAtomic(costsPath(dir), costs, { compact: true });
 }
 
 /** The build model for the current roles, from the line itself (core is pure, so this is cheap). */
@@ -660,26 +743,19 @@ export function onAgentCall(ctx, opts = {}) {
 }
 
 /**
- * Handler for agent-stop (SubagentStop, async), transcripts=on only: stream the agent's transcript and
- * append one "cost" line. When the transcript has no usage yet (T2: it may not, at stop time), append a
- * "stop" line instead; refresh retries it. Returns { out, code }, always with nothing to print.
- * `opts` (tests): { parse, usdOf }.
+ * Handler for agent-stop (SubagentStop, async), transcripts=on only: append one "stop" line. The
+ * transcript is not read here: at stop time it may lack its last usage lines (T2), so refresh prices
+ * it once it has settled. Returns { out, code }, always with nothing to print.
  */
-export async function agentStop(ctx, opts = {}) {
+export async function agentStop(ctx) {
   const done = { out: "", code: 0 };
   if (COST_ROUTE !== "transcript" || !transcriptsOn(ctx)) return done;
   const input = ctx.input;
   const id = input?.agent_id;
   const path = input?.agent_transcript_path;
   if (typeof id !== "string" || !ID_RE.test(id) || typeof path !== "string" || !path.endsWith(".jsonl")) return done;
-  const t = nowS(ctx.nowMs ?? Date.now());
-  const c = await agentCost(path, parserOf(opts), { usdOf: opts.usdOf ?? priceUsd });
-  if (c && c.tok > 0) {
-    appendLine(logPath(ctx.dir), { t: c.t ? Math.min(t, nowS(c.t)) : t, e: "cost", id, model: c.model, usd: c.usd, min: c.min, tok: c.tok });
-    return done;
-  }
   const h = pathHashes(path);
-  if (h) appendLine(logPath(ctx.dir), { t, e: "stop", id, p: h.p, s: h.s, n: 0 });
+  if (h) appendLine(logPath(ctx.dir), { t: nowS(ctx.nowMs ?? Date.now()), e: "stop", id, p: h.p, s: h.s, n: 0 });
   return done;
 }
 
