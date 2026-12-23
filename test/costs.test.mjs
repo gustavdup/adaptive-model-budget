@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempDir } from "./safe-env.mjs";
+import { tempDir, NO_MODES } from "./safe-env.mjs";
 import {
   agentCost, costFromResponse, costOf, joinAgentLog, calibrate, calibration, fanoutSlots, parseCosts, parseLog,
   onRefresh, onHook, onAgentCall, agentStop, costCommand, showLines, roleFromDescription, modelFamily,
@@ -382,7 +382,7 @@ test("end to end: kind from the agent hook, cost at the stop, joined at refresh;
   for (const text of [log, readFileSync(join(dir, "costs.json"), "utf8"), readFileSync(join(dir, "agents.log"), "utf8")]) {
     for (const bad of ["Secret", "SECRET", "PRIVATE", projects, dir, "sess-uuid-1", "-tmp-some-project"]) assert.ok(!text.includes(bad), `${bad} stored`);
   }
-  assert.equal(statSync(join(dir, "costs.json")).mode & 0o777, 0o600);
+  if (!NO_MODES) assert.equal(statSync(join(dir, "costs.json")).mode & 0o777, 0o600);
 });
 
 test("a stop before the usage is written is retried at refresh, then joined", async () => {
@@ -449,7 +449,7 @@ test("a 40 KB log is read from its tail and stays under the cap after the rewrit
   const kept = parseLog(after);
   assert.ok(kept.length > 100);
   assert.equal(kept.at(-1).id, `agent${lines.length - 1}`, "the newest lines are kept");
-  assert.equal(statSync(join(dir, "agents.log")).mode & 0o777, 0o600);
+  if (!NO_MODES) assert.equal(statSync(join(dir, "agents.log")).mode & 0o777, 0o600);
 });
 
 test("refresh calibrates over good readings and costs.json stays small", async () => {
