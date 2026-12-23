@@ -15,18 +15,6 @@ allowed-tools:
   - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" uninstall)
   - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" uninstall)
   - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" uninstall)
-  - Bash(node /*/agent-budget/scripts/budget.mjs uninstall --yes)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" uninstall --yes)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" uninstall --yes)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" uninstall --yes)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" uninstall --yes)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" uninstall --yes)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs uninstall --yes)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" uninstall --yes)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" uninstall --yes)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" uninstall --yes)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" uninstall --yes)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" uninstall --yes)
   - Bash(git rev-parse --path-format=absolute --git-common-dir)
   - PowerShell(git rev-parse --path-format=absolute --git-common-dir)
   - Read(~/.config/model-budget/progress/**)
@@ -39,7 +27,7 @@ The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.m
 1. Look for unfinished agent checkpoints first. Uninstall deletes some of them, and the user should know before saying yes. Change nothing in this step.
    - Run `budget uninstall` with no `--yes`. It changes nothing and names the config folder (`~/.config/model-budget` unless `MODEL_BUDGET_DIR` is set).
    - Config folder: list the `*-progress.md` files in every folder under `<config folder>/progress/`. These are checkpoints of agents that ran outside a git repo. Uninstall deletes them.
-   - Current project: run `git rev-parse --path-format=absolute --git-common-dir`. If it answers, the project root is the folder that holds that `.git` (for a worktree, this is the main checkout). List the `*-progress.md` files in `<project root>/.session/agents/`. Uninstall keeps these.
+   - Current project: run `git rev-parse --path-format=absolute --git-common-dir`. If the answer is an absolute path ending in `/.git`, the project root is the folder that holds it (for a worktree, this is the main checkout). Any other answer (not a repo, a git older than 2.31 that prints the flag back, or a submodule, whose common dir is under the parent's `.git/modules/`): skip the project check and say so in one line. List the `*-progress.md` files in `<project root>/.session/agents/`. Uninstall keeps these.
    - A checkpoint is unfinished when its last non-empty line does not start with `DONE`. Use Glob and Read; never run `progress-dir` here, since it creates folders.
    - Do not look anywhere else, and do not open other files.
 
@@ -51,8 +39,8 @@ The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.m
    - If budget setup added them, these stay too, and the user can remove them by hand: the allow rules for `~/.config/model-budget/progress/**` in `~/.claude/settings.json`, and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in a project's `.claude/settings.local.json`.
    - It cannot be undone.
 
-   Ask them to confirm with AskUserQuestion. The options are "Yes, remove it" and "Cancel".
+   Ask them to confirm with AskUserQuestion. The options are "Yes, remove it" and "Cancel". Any other answer, free text included, is a cancel.
 
-3. Only if they confirm, run `budget uninstall --yes`.
+3. Only if they confirm, run `budget uninstall --yes`. It is not pre-approved on purpose: Claude Code asks once more before the delete, as a second gate.
 
 4. Show the output. If the current project's `.session/agents/` holds a file named `PAUSE` that starts with "Budget pause until", say that agents following the checkpoint rule will stop at it, and offer to delete that one file. Tell them that to remove the plugin itself, they run `/plugin uninstall model-budget`. Until then, the hook will start a new reading on the next prompt.
