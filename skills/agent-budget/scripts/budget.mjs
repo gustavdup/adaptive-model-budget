@@ -912,6 +912,13 @@ export async function main(argv) {
         if (cur.raw === null && cur.problems.length) throw new Error(`config.json has problems, fix them first: ${cur.problems.join("; ")}`);
         const next = resolveConfig(applySettings(cur.raw, rest.slice(1)));
         writeAtomic(paths(dir).config, fullConfig(next));
+        // No module handler runs once these are off, so clean up now.
+        if (next.enabled === "off") pause.clearPauseFiles(dir);
+        if (next.transcripts === "off") {
+          try {
+            costs.dropFiles(dir);
+          } catch {}
+        }
         const b = currentBudget(dir);
         writeAtomic(paths(dir).budget, b);
         console.log(`Saved to ${paths(dir).config}`);
@@ -939,6 +946,7 @@ export async function main(argv) {
         return 1;
       }
       console.log(uninstallJob({ dir }));
+      pause.clearPauseFiles(dir); // PAUSE files in progress folders outside this one
       // Delete only our own files, never the whole folder: MODEL_BUDGET_DIR may point somewhere shared.
       for (const f of OWN_FILES) rmSync(join(dir, f), { recursive: true, force: true });
       try {

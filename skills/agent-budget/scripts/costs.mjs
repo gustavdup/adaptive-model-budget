@@ -586,8 +586,8 @@ const logPath = (dir) => join(dir, LOG_FILE);
 const costsPath = (dir) => join(dir, COSTS_FILE);
 export const loadCosts = (dir) => parseCosts(readJson(costsPath(dir)).value);
 
-/** transcripts=off: drop costs.json and agents.log. */
-function dropFiles(dir) {
+/** transcripts=off: drop costs.json and agents.log. Also called by `config set transcripts=off`. */
+export function dropFiles(dir) {
   for (const p of [costsPath(dir), logPath(dir)]) rmSync(p, { force: true });
 }
 

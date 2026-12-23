@@ -214,11 +214,13 @@ test("stampSeen writes at most once per 10 minutes per command", () => {
   const dir = tmp();
   const T = Date.parse("2026-12-22T12:00:00Z");
   assert.equal(stampSeen(dir, "hook", { nowMs: T, v: "1.4.0", from: "/x" }), true);
-  assert.equal(stampSeen(dir, "hook", { nowMs: T + 5 * 60_000 }), false);
+  assert.equal(stampSeen(dir, "hook", { nowMs: T + 5 * 60_000, v: "1.4.0", from: "/x" }), false);
+  assert.equal(stampSeen(dir, "hook", { nowMs: T + 6 * 60_000, v: "1.4.1", from: "/x" }), true, "a new version rewrites at once");
+  assert.equal(stampSeen(dir, "hook", { nowMs: T + 7 * 60_000, v: "1.4.0", from: "/x" }), true, "so does going back");
   assert.equal(stampSeen(dir, "agent-hook", { nowMs: T + 5 * 60_000, v: "1.4.0" }), true);
-  assert.equal(stampSeen(dir, "hook", { nowMs: T + 11 * 60_000, v: "1.4.0", from: "/y" }), true);
+  assert.equal(stampSeen(dir, "hook", { nowMs: T + 18 * 60_000, v: "1.4.0", from: "/y" }), true);
   const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
-  assert.deepEqual(seen.hook, { at: new Date(T + 11 * 60_000).toISOString(), v: "1.4.0", dir: "/y" });
+  assert.deepEqual(seen.hook, { at: new Date(T + 18 * 60_000).toISOString(), v: "1.4.0", dir: "/y" });
   assert.equal(seen["agent-hook"].v, "1.4.0");
   writeFileSync(join(dir, "seen.json"), "[1]");
   assert.equal(stampSeen(dir, "hook", { nowMs: T }), true, "a bad file is replaced");

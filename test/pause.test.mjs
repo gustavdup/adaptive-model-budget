@@ -583,6 +583,27 @@ test("clearPauseFiles removes the listed PAUSE files (for enabled=off and uninst
   clearPauseFiles(join(tempDir(), "missing"));
 });
 
+test("config set enabled=off and uninstall --yes remove the listed PAUSE files; transcripts=off drops the cost files", () => {
+  const BUDGET = fileURLToPath(new URL("../skills/agent-budget/scripts/budget.mjs", import.meta.url));
+  const cli = (dir, ...args) => spawnSync(process.execPath, [BUDGET, ...args], { encoding: "utf8", env: safeEnv(dir, { MODEL_BUDGET_NO_JOB: "1" }), timeout: 20_000 });
+  for (const args of [["config", "set", "enabled=off"], ["uninstall", "--yes"]]) {
+    const dir = setup({ limits: limitsOf(96), pause: flaggedPause("yes") });
+    const { root, cwd } = project(true);
+    assert.ok(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW }));
+    const file = join(root, ".session", "agents", "PAUSE");
+    assert.ok(existsSync(file));
+    assert.equal(cli(dir, ...args).status, 0, args.join(" "));
+    assert.ok(!existsSync(file), args.join(" "));
+  }
+  const dir = setup({ config: resolveConfig({ transcripts: "on" }) });
+  writeFileSync(join(dir, "costs.json"), "{}");
+  writeFileSync(join(dir, "agents.log"), "");
+  assert.equal(cli(dir, "config", "set", "pace=on").status, 0);
+  assert.ok(existsSync(join(dir, "costs.json")), "kept while transcripts stay on");
+  assert.equal(cli(dir, "config", "set", "transcripts=off").status, 0);
+  assert.ok(!existsSync(join(dir, "costs.json")) && !existsSync(join(dir, "agents.log")));
+});
+
 test("a reset more than 6 hours away is not trusted", () => {
   const far = new Date(NOW + 7 * 3_600_000).toISOString();
   assert.equal(pauseState(flaggedPause("yes", far), limitsOf(96, { reset: far }), cfgOf(), NOW).active, false);

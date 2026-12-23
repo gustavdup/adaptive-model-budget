@@ -252,7 +252,9 @@ export function stampSeen(dir, command, { nowMs = Date.now(), v = "", from = "" 
     const r = readJson(path);
     const cur = r.value && typeof r.value === "object" && !Array.isArray(r.value) ? r.value : {};
     const last = Date.parse(cur[command]?.at ?? "");
-    if (nowMs - last < SEEN_EVERY_MS && nowMs >= last) return false;
+    // A new version or folder is news at once: doctor compares the stamp with the running version.
+    const same = cur[command]?.v === String(v) && cur[command]?.dir === String(from);
+    if (same && nowMs - last < SEEN_EVERY_MS && nowMs >= last) return false;
     cur[command] = { at: new Date(nowMs).toISOString(), v: String(v), dir: String(from) };
     writeAtomic(path, cur);
     return true;
