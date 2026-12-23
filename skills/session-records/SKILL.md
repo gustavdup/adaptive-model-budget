@@ -34,7 +34,9 @@ Session records are three short files in the project's `.session/` folder. They 
 ## The routine
 
 1. Find the folder. Run `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" records status`. It says whether records are on, whether this folder is registered, and the three paths.
-   - Not registered, or records off: the plugin will not nudge or put records back after a compaction. Tell the user once that `/model-budget:budget-setup` sets this up for the project, then stop. Do not create `.session/` yourself.
+   - Not registered, or records off: the plugin will not nudge or put records back after a compaction. What to do depends on why you are here:
+     - The user asked for the update, or the record files already exist: do the update anyway (steps 2 to 5). If the folder or a file is missing and the user asked, create it with the same three files. Then say once that the plugin will not nudge or put the records back until `/model-budget:budget-setup` turns records on and registers the project (it runs `records init`).
+     - You came here on your own and the files do not exist: do not create `.session/`. Say once what is needed (`/model-budget:budget-setup` from the project folder), then go on with the work.
 2. Update `session-state.md`: add one line per event since the last update, newest last.
 3. Update `RESUME.md`: the current step and the next step, the running agents and their progress files, and every question of the user's that has no answer yet, word for word.
 4. Add any new decision to `decisions.md`.
