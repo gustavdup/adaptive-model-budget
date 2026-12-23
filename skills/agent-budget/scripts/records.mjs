@@ -13,6 +13,7 @@ import { appendLine, excludePath, gitDirs, projectRoot, projectSlug, readJson, r
 
 /** records.json roots are cut, oldest first, to stay under this many characters (the read cap is 16 KB). */
 export const ROOTS_BUDGET = 12_000;
+import { normalizeModel } from "./prices.mjs";
 import { usageFromLine } from "./transcripts.mjs";
 
 /** The transcript tail read for the context %. */
@@ -24,7 +25,10 @@ export const MAX_ROOTS = 50;
 /** The window when nothing better is known, and the one taken once the tokens pass it. */
 export const DEFAULT_WINDOW = 200_000;
 export const LARGE_WINDOW = 1_000_000;
-/** Context windows by model id (T5: Sonnet 5.5 has 1M). A `[1m]` suffix means 1M too. */
+/**
+ * Context windows by model id, looked up after normalizeModel (prices.mjs). Checked: Sonnet 5.5 has 1M
+ * (T5). Any other model is taken as 200k until its sum passes that. A `[1m]` suffix means 1M too.
+ */
 export const MODEL_WINDOWS = Object.freeze({ "claude-sonnet-5-5": 1_000_000 });
 /** Claude Code keeps about this much below the window before it compacts (T5: `/context` shows 33k). */
 export const COMPACT_BUFFER = 33_000;
@@ -71,7 +75,10 @@ export function windowFor(model, env, input, sum) {
   const fromInput = posInt(input?.context_window?.context_window_size);
   if (fromInput) return fromInput;
   const m = typeof model === "string" ? model.toLowerCase() : "";
-  let w = /\[1m\]/.test(m) ? LARGE_WINDOW : (Object.hasOwn(MODEL_WINDOWS, m.replace(/\[.*$/, "")) ? MODEL_WINDOWS[m.replace(/\[.*$/, "")] : DEFAULT_WINDOW);
+  // Dated and cloud ids (claude-sonnet-5-5-20261101, us.anthropic.claude-sonnet-5-5-v1:0) look up as
+  // the plain id (W3.3 m13).
+  const id = normalizeModel(m);
+  let w = /\[1m\]/.test(m) ? LARGE_WINDOW : Object.hasOwn(MODEL_WINDOWS, id) ? MODEL_WINDOWS[id] : DEFAULT_WINDOW;
   if (sum > w) w = Math.max(w, LARGE_WINDOW);
   return w;
 }

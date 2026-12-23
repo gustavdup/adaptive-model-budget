@@ -76,6 +76,8 @@ test("the window: env, then hook input, then the model table, then 200k, and 1M 
   assert.equal(R.windowFor("claude-test-1", { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "x" }, { context_window: { context_window_size: 500_000 } }, 10), 500_000);
   assert.equal(R.windowFor("claude-sonnet-5-5", {}, null, 10), 1_000_000, "T5: Sonnet 5.5 has 1M");
   assert.equal(R.windowFor("claude-opus-9[1m]", {}, null, 10), 1_000_000);
+  // W3.3 m13: dated and cloud ids of a 1M model.
+  for (const id of ["claude-sonnet-5-5-20261101", "us.anthropic.claude-sonnet-5-5-v1:0", "claude-sonnet-5-5@20261101"]) assert.equal(R.windowFor(id, {}, null, 10), 1_000_000, id);
   assert.equal(R.windowFor("claude-unknown", {}, null, 10), 200_000);
   assert.equal(R.windowFor(null, {}, null, 250_000), 1_000_000, "an unknown model past 200k has 1M");
   assert.equal(R.windowFor("claude-unknown", { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" }, null, 250_000), 200_000, "the env value is trusted");
