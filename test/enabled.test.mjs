@@ -115,14 +115,14 @@ test("show still works with the budget off and says so", () => {
   const dir = tmp();
   switchOff(dir);
   writeAtomic(join(dir, "limits.json"), limitsAt(NOW));
-  const text = showText(dir, NOW);
+  const text = showText(dir, NOW, { jobState: () => "off" });
   const lines = text.split("\n");
   assert.equal(lines[0], OFF_LINE);
   assert.ok(lines.slice(0, 4).includes("Model budget: off (config set enabled=on turns it on)."));
   assert.doesNotMatch(text, /^Now: /m);
   assert.match(text, /Weekly and Fable pace follow a straight line/);
   assert.match(text, /^ {2}mode/m);
-  assert.doesNotMatch(showText(tmp(), NOW), /Model budget: off/);
+  assert.doesNotMatch(showText(tmp(), NOW, { jobState: () => "off" }), /Model budget: off/);
 });
 
 // ---------- the CLI ----------
@@ -157,6 +157,24 @@ test("the CLI: off, then hook, check, agent-hook, show and refresh; on again res
   assert.equal(h2.status, 0);
   assert.notEqual(h2.stdout, `${OFF_LINE}\n`);
   assert.match(h2.stdout, /^Budget: no usage reading yet\. Fallback: /);
+});
+
+test("with the budget off, every hook command exits 0, stamps no session and prints only the off line for hook", () => {
+  const dir = tmp();
+  switchOff(dir);
+  holdLock(dir);
+  const input = '{"session_id":"s1","agent_id":"a1","cwd":"/tmp","tool_response":{"status":"completed","agentId":"a1"}}';
+  for (const cmd of ["hook", "agent-hook", "agent-start", "agent-stop", "session-start", "pre-compact"]) {
+    const r = spawnSync(process.execPath, [SCRIPT, cmd], { encoding: "utf8", env: safeEnv(dir), input });
+    assert.equal(r.status, 0, cmd);
+    assert.equal(r.stdout, cmd === "hook" ? `${OFF_LINE}\n` : "", cmd);
+    assert.equal(r.stderr, "", cmd);
+  }
+  assert.equal(existsSync(join(dir, "sessions.json")), false, "no heartbeat while off");
+  assert.equal(existsSync(join(dir, "limits.json")), false, "no check ran");
+  // seen.json still notes that the hooks fire, for doctor: a local file, no network, no session data.
+  const seen = JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"));
+  assert.ok(seen.hook && seen["agent-stop"]);
 });
 
 test("SKILL.md tells the model what the off line means", () => {

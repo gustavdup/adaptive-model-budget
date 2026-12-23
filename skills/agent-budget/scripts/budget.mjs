@@ -27,12 +27,12 @@ import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
+import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, VERSION, pauseLevel, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
 import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
 import { installJob, jobStatus, syncJobScripts, uninstallJob } from "./job.mjs";
-import { progressDir, readJson, readStdin, writeAtomic } from "./files.mjs";
+import { progressDir, readJson, readStdin, shortHash, stampSeen, writeAtomic } from "./files.mjs";
 import * as sessions from "./sessions.mjs";
 import * as costs from "./costs.mjs";
 import * as pause from "./pause.mjs";
@@ -155,16 +155,19 @@ const EXTRA_KEYS = ["slotsFor", "others", "pause", "context"];
 
 /**
  * Other local sessions for this session (selfHash), or for all (null). null when it fails: every module
- * treats null as "no other sessions". W1.2 stamps first and passes this session's hash.
+ * treats null as "no other sessions". The hook commands stamp first, then build this with their own hash.
  */
-function othersFor(dir, selfHash, nowMs) {
+function othersFor(dir, selfHash, nowMs, mod = sessions) {
   try {
-    const all = sessions.parseSessions(readJson(join(dir, "sessions.json")).value);
-    return sessions.othersView(all, selfHash, nowMs) ?? null;
+    const all = mod.parseSessions(readJson(join(dir, "sessions.json")).value);
+    return mod.othersView(all, selfHash, nowMs) ?? null;
   } catch {
     return null;
   }
 }
+
+/** This session's key in sessions.json: the short hash of the hook input's session_id, or null. */
+export const selfHashOf = (input) => (typeof input?.session_id === "string" && input.session_id ? shortHash(input.session_id) : null);
 
 /**
  * The session's folder: the hook input's `cwd` when it has one, else the process's, else null. Never
@@ -184,8 +187,9 @@ function safeCwd(input) {
  * args, others }. `input` is the parsed hook stdin or null. `cwd` is the hook input's `cwd`, else the
  * process's, else null.
  */
-export function makeCtx(dir, { cfg = loadConfig(dir), limits = loadLimits(dir), history = loadHistory(dir), nowMs = Date.now(), env = process.env, input = null, cwd = safeCwd(input), platform = process.platform, args = [], others } = {}) {
-  return { dir, cfg, limits, history, nowMs, env, cwd, platform, input, args, others: others === undefined ? othersFor(dir, null, nowMs) : others };
+export function makeCtx(dir, { cfg = loadConfig(dir), limits = loadLimits(dir), history = loadHistory(dir), nowMs = Date.now(), env = process.env, input = null, cwd = safeCwd(input), platform = process.platform, args = [], others, sessionsMod = sessions } = {}) {
+  // With hook input, the other sessions are counted without this one. Without (refresh, commands), all.
+  return { dir, cfg, limits, history, nowMs, env, cwd, platform, input, args, others: others === undefined ? othersFor(dir, selfHashOf(input), nowMs, sessionsMod) : others };
 }
 
 /** Each module's onHook: buildBudget's `extra`, and the `said` callbacks to call once the line is known. */
@@ -195,7 +199,12 @@ function moduleExtra(ctx, modules = FEATURES) {
   for (const m of modules) {
     try {
       const r = m.onHook?.(ctx);
-      if (!r || typeof r !== "object" || typeof r.then === "function") continue;
+      if (!r || typeof r !== "object") continue;
+      // An async onHook is not waited for: its slice comes too late. Its failure must not surface.
+      if (typeof r.then === "function") {
+        quiet(r);
+        continue;
+      }
       if (r.extra && typeof r.extra === "object") for (const k of EXTRA_KEYS) if (r.extra[k] !== undefined) extra[k] = r.extra[k];
       if (typeof r.said === "function") said.push(r.said);
     } catch {}
@@ -203,11 +212,18 @@ function moduleExtra(ctx, modules = FEATURES) {
   return { extra, said };
 }
 
+/** Give an ignored promise (or thenable) a no-op catch, so its later failure is not an unhandled rejection. */
+function quiet(v) {
+  try {
+    if (v && typeof v.then === "function") v.then(undefined, () => {});
+  } catch {}
+}
+
 /** Tell each module what the line said. */
 function tellSaid(saidFns, flags) {
   for (const f of saidFns) {
     try {
-      f(flags);
+      quiet(f(flags));
     } catch {}
   }
 }
@@ -226,16 +242,84 @@ async function hookInput() {
   try {
     const text = await readStdin();
     const v = text ? JSON.parse(text) : null;
-    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+    return stripInput(v);
   } catch {
     return null;
   }
+}
+
+/**
+ * The hook input without the text no module needs: the user's prompt, the agent's prompt and report,
+ * the last assistant message. So no module can log them by mistake. `tool_input.description` stays
+ * (the role tag). Returns an object or null.
+ */
+export function stripInput(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out = { ...v };
+  delete out.prompt;
+  delete out.last_assistant_message;
+  for (const k of ["tool_input", "tool_response"]) {
+    if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) {
+      out[k] = { ...out[k] };
+      delete out[k].prompt;
+      delete out[k].content;
+    }
+  }
+  return out;
+}
+
+/** How long agent-hook waits for costs.onAgentCall after its line is out. */
+const AGENT_CALL_WAIT_MS = 1500;
+
+/**
+ * Last line of defence for a hook command: an error outside every try (a timer, a stream event, a
+ * promise nobody waits for) must not exit 1 with a stack on stderr. `hook` prints the safe fallback
+ * if it has printed nothing yet; every hook exits 0 silently. Installed once, for hook commands only.
+ */
+let guardOn = false;
+const hookState = { cmd: null, printed: false };
+function guardHook(cmd) {
+  hookState.cmd = cmd;
+  if (guardOn) return;
+  guardOn = true;
+  const bail = () => {
+    try {
+      if (hookState.cmd === "hook" && !hookState.printed) {
+        hookState.printed = true;
+        process.stdout.write(`${SAFE_FALLBACK}\n`, () => process.exit(0));
+        setTimeout(() => process.exit(0), 200).unref();
+        return;
+      }
+    } catch {}
+    process.exit(0);
+  };
+  process.on("uncaughtException", bail);
+  process.on("unhandledRejection", bail);
 }
 
 /** A handler's { out, code }: print out, return code. */
 function emit(r, fallbackCode = 0) {
   if (r && typeof r.out === "string" && r.out) console.log(r.out);
   return Number.isInteger(r?.code) ? r.code : fallbackCode;
+}
+
+/**
+ * The budget as the hook would give it, for `check` and `refresh`: the modules' slices (pause, fan-out,
+ * others, context) included, so a line re-read mid-turn never misses the pause sentence. There is no
+ * hook input, so `others` counts every session, this one included (the safe side). The `said`
+ * callbacks run, as the model sees this line. Switched off: no module runs.
+ */
+export function liveBudget(dir, { nowMs = Date.now(), modules = FEATURES, sessionsMod = sessions, build = buildBudget } = {}) {
+  const limits = loadLimits(dir);
+  const cfg = loadConfig(dir);
+  const history = loadHistory(dir);
+  let mods = { extra: {}, said: [] };
+  try {
+    if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, sessionsMod }), modules);
+  } catch {}
+  const b = build(limits, cfg, nowMs, history, mods.extra);
+  tellSaid(mods.said, b.said);
+  return b;
 }
 
 // ---------- refresh (with a lock, so open sessions never fetch twice at once) ----------
@@ -342,7 +426,7 @@ async function waitForLock(path, maxMs) {
 export const SAFE_FALLBACK = `Budget: unknown. Fallback: ${rolesText(rolesFor(null, null, DEFAULT_ROLES), effortFor(null, null, DEFAULT_EFFORT))}`;
 
 /** Print the line straight away; start a background refresh when the reading is over 15 min old. */
-export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), input = null, modules = FEATURES } = {}) {
+export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), input = null, modules = FEATURES, sessionsMod = sessions, build = buildBudget } = {}) {
   let line = SAFE_FALLBACK;
   try {
     // After a plugin update, the job would keep running its old copy: refresh it.
@@ -355,9 +439,9 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
     // Switched off: no module runs. The module layer has its own try, so the line never depends on it.
     let mods = { extra: {}, said: [] };
     try {
-      if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+      if (cfg.enabled !== "off") mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input, sessionsMod }), modules);
     } catch {}
-    const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
+    const b = build(limits, cfg, nowMs, history, mods.extra);
     line = b.line;
     tellSaid(mods.said, b.said);
     // Switched off: the off line, and no check in the background.
@@ -377,7 +461,7 @@ export function hook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, sou
  * - or that care has just ended, said once, so the model does not stay on the careful line.
  * "" otherwise, so a normal turn gets no extra text. What was last said is kept in agent-hook.json.
  */
-export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, input = null, modules = FEATURES } = {}) {
+export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn, input = null, modules = FEATURES, sessionsMod = sessions, build = buildBudget } = {}) {
   try {
     // Switched off: nothing to say and nothing to check.
     if (isOff(dir)) return "";
@@ -387,9 +471,9 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
     // The modules' slices too: the pause sentence and the nudge can arrive mid-turn this way.
     let mods = { extra: {}, said: [] };
     try {
-      mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input }), modules);
+      mods = moduleExtra(makeCtx(dir, { cfg, limits, history, nowMs, input, sessionsMod }), modules);
     } catch {}
-    const b = buildBudget(limits, cfg, nowMs, history, mods.extra);
+    const b = build(limits, cfg, nowMs, history, mods.extra);
     if (needsRefresh(limits, nowMs) && !lockHeld(paths(dir).lock)) spawnRefresh();
     const key = b.alert ? `${b.care} ${rolesText(b.roles, b.effort)}` : "";
     const last = readJson(paths(dir).hookState).value;
@@ -409,7 +493,7 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
 }
 
 function defaultSpawn() {
-  const child = spawn(process.execPath, [SELF, "refresh", "--quiet"], { detached: true, stdio: "ignore", env: process.env });
+  const child = spawn(process.execPath, [SELF, "refresh", "--quiet"], { detached: true, stdio: "ignore", env: process.env, windowsHide: true });
   child.unref();
 }
 
@@ -417,7 +501,19 @@ function defaultSpawn() {
 
 const pad = (s, n) => String(s).padEnd(n);
 
-export function showText(dir, nowMs = Date.now()) {
+/** A module's show lines: an array of strings, or nothing. A failure, a stub or a promise gives nothing. */
+function moduleLines(fn, ctx) {
+  try {
+    const lines = fn?.(ctx);
+    quiet(lines);
+    if (!Array.isArray(lines)) return [];
+    return lines.filter((l) => typeof l === "string").map((l) => clean(l));
+  } catch {
+    return [];
+  }
+}
+
+export function showText(dir, nowMs = Date.now(), { mods = MODULES, jobState = jobStatus } = {}) {
   const cfg = loadConfig(dir);
   const limits = loadLimits(dir);
   const history = loadHistory(dir);
@@ -452,6 +548,11 @@ export function showText(dir, nowMs = Date.now()) {
     if (w && w.spare && w.mode !== w.used_mode) out.push(`  ${label}: ${w.used} % used, enough left until its reset (${w.used_mode} by % used, open because more is left than you are likely to use).`);
     else if (w && w.pace !== null && w.pace !== undefined) out.push(`  ${label}: ${w.used} % used, on pace for ${w.pace} % at the reset${w.mode !== w.used_mode ? ` (${w.used_mode} by % used, ${w.mode} by pace)` : ""}.`);
   }
+  out.push(`Parallel agents: at most ${cfg.fanout} at once (fanout), shared by every Claude Code session on this machine.`);
+  const level = pauseLevel(cfg);
+  const at = cfg.limit_auto_pause === "off" ? "" : ` at ${level} %${level !== cfg.limit_auto_pause_at ? ` (limit_auto_pause_at ${cfg.limit_auto_pause_at}, raised to thresholds.out)` : ""}`;
+  out.push(`Pause near the 5h limit: ${cfg.limit_auto_pause}${at} (ask: ask you once whether to pause the subagents; on: pause them without asking; off: never pause, only advise).`);
+  out.push(`Session records: ${cfg.records} (on: nudge to update the session record as the context fills, and help after a compaction).`);
   out.push("", "Roles. Plan, build, review and final check follow the Fable mode, or the weekly mode once that is tight or worse and further along. Mechanical follows the weekly mode.");
   if (b.roles) out.push(`Now: ${rolesText(b.roles, b.effort)}`);
   out.push(`  ${pad("mode", 10)}${ROLES.map((r) => pad(r, 12)).join("")}`);
@@ -459,7 +560,19 @@ export function showText(dir, nowMs = Date.now()) {
   out.push("", "Subagent effort. A role on Fable uses the mode that picked its model. A role on any other model uses the weekly mode.");
   out.push(`  ${pad("mode", 10)}${ROLES.map((r) => pad(r, 12)).join("")}`);
   for (const m of MODES) out.push(`  ${pad(m, 10)}${ROLES.map((r) => pad(cfg.effort[m][r], 12)).join("")}`);
-  const job = jobStatus();
+  // The modules' own lines (measured cost, the pause state). A stub or a failure adds nothing.
+  const ctx = (() => {
+    try {
+      return makeCtx(dir, { cfg, limits, history, nowMs, sessionsMod: mods.sessions });
+    } catch {
+      return null;
+    }
+  })();
+  if (ctx) {
+    const extra = [...moduleLines(mods.pause?.showLines, ctx), ...moduleLines(mods.costs?.showLines, ctx)];
+    if (extra.length) out.push("", ...extra);
+  }
+  const job = jobState();
   out.push("", `Background job: ${job}.`);
   if (job.startsWith("on") && !off && b.status !== "fresh") out.push(`  Warning: the job is on but the reading is not fresh. Check ${join(dir, "run.log")}, then re-run setup.`);
   out.push(`Settings file: ${paths(dir).config}${cfg.raw ? "" : " (not written yet: all defaults; `config init` writes it out)"}.`);
@@ -469,10 +582,18 @@ export function showText(dir, nowMs = Date.now()) {
 
 // ---------- config set ----------
 
+/** A plain object to merge into, or a new one when the value is missing or not an object (a bad file). */
+const plainObj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+
 /** Apply KEY=VALUE pairs to a raw config. Throws with a clear message on a bad key or value. */
 export function applySettings(raw, pairs) {
-  const before = new Set(resolveConfig(raw ?? {}).problems);
-  const next = structuredClone(raw ?? {});
+  // A file that is not a JSON object (an array, a string) has no settings to keep: start empty.
+  const base = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const before = new Set(resolveConfig(base).problems);
+  const next = structuredClone(base);
+  // One check per setting path, the last pair for a path wins: after the merge, each must be in effect.
+  const checks = new Map();
+  const expect = (path, value, pair) => checks.set(path.join("."), { path, value, pair });
   for (const pair of pairs) {
     const eq = pair.indexOf("=");
     if (eq < 1) throw new Error(`"${pair}" is not KEY=VALUE`);
@@ -485,58 +606,81 @@ export function applySettings(raw, pairs) {
     if (key === "enabled") {
       if (!ENABLED.includes(value)) throw new Error(`enabled must be ${ENABLED.join(" or ")}`);
       next.enabled = value;
+      expect(["enabled"], value, pair);
     } else if (key === "delegate") {
       if (!DELEGATE.includes(value)) throw new Error(`delegate must be ${DELEGATE.join(", ")}`);
       next.delegate = value;
+      expect(["delegate"], value, pair);
     } else if (key === "transcripts") {
       if (!TRANSCRIPTS.includes(value)) throw new Error(`transcripts must be ${TRANSCRIPTS.join(" or ")}`);
       next.transcripts = value;
+      expect(["transcripts"], value, pair);
     } else if (key === "when_out") {
       if (!WHEN_OUT.includes(value)) throw new Error(`when_out must be ${WHEN_OUT.join(", ")}`);
       next.when_out = value;
+      expect(["when_out"], value, pair);
     } else if (key === "pace") {
       if (!PACE.includes(value)) throw new Error(`pace must be ${PACE.join(" or ")}`);
       next.pace = value;
+      expect(["pace"], value, pair);
     } else if (key === "fanout") {
       const n = Number(value);
       if (!/^\d+$/.test(value) || n < FANOUT_MIN || n > FANOUT_MAX) throw new Error(`fanout must be a whole number from ${FANOUT_MIN} to ${FANOUT_MAX}`);
       next.fanout = n;
+      expect(["fanout"], n, pair);
     } else if (key === "limit_auto_pause") {
       if (!LIMIT_AUTO_PAUSE.includes(value)) throw new Error(`limit_auto_pause must be ${LIMIT_AUTO_PAUSE.join(", ")}`);
       next.limit_auto_pause = value;
+      expect(["limit_auto_pause"], value, pair);
     } else if (key === "limit_auto_pause_at") {
       const n = Number(value);
       if (!/^\d+$/.test(value) || n < PAUSE_AT_MIN || n > PAUSE_AT_MAX) throw new Error(`limit_auto_pause_at must be a whole number from ${PAUSE_AT_MIN} to ${PAUSE_AT_MAX}`);
       next.limit_auto_pause_at = n;
+      expect(["limit_auto_pause_at"], n, pair);
     } else if (key === "records") {
       if (!RECORDS.includes(value)) throw new Error(`records must be ${RECORDS.join(" or ")}`);
       next.records = value;
+      expect(["records"], value, pair);
     } else if (parts[0] === "effort") {
       if (parts.length !== 3) throw new Error(`${key}: use effort.<mode>.<role>, for example effort.all.build=high`);
       const [, mode, role] = parts;
       if (!isMode(mode)) throw new Error(`${key}: mode must be ${MODES.join(", ")} or all`);
       if (!ROLES.includes(role)) throw new Error(`${key}: role must be ${ROLES.join(", ")}`);
       if (!EFFORTS.includes(value)) throw new Error(`${key}: effort must be ${EFFORTS.join(", ")}`);
-      next.effort = next.effort ?? {};
-      for (const m of allModes(mode)) next.effort[m] = { ...(next.effort[m] ?? {}), [role]: value };
+      next.effort = plainObj(next.effort);
+      for (const m of allModes(mode)) {
+        next.effort[m] = { ...plainObj(next.effort[m]), [role]: value };
+        expect(["effort", m, role], value, pair);
+      }
     } else if (parts[0] === "thresholds" && parts.length === 2) {
       const n = Number(value);
       if (!["steady", "tight", "out"].includes(parts[1])) throw new Error(`${key}: use thresholds.steady, thresholds.tight or thresholds.out`);
       if (!Number.isInteger(n) || n < 1 || n > 99) throw new Error(`${key} must be a whole number from 1 to 99`);
-      next.thresholds = { ...(next.thresholds ?? {}), [parts[1]]: n };
+      next.thresholds = { ...plainObj(next.thresholds), [parts[1]]: n };
+      expect(["thresholds", parts[1]], n, pair);
     } else if (parts.length === 2 && isMode(parts[0])) {
       const [mode, role] = parts;
       if (!ROLES.includes(role)) throw new Error(`${key}: role must be ${ROLES.join(", ")}`);
       if (!validModel(role, value)) throw new Error(`${key}: model must be ${role === "final_check" ? "fable, opus, sonnet, haiku or none" : "fable, opus, sonnet or haiku"}`);
-      next.roles = next.roles ?? {};
-      for (const m of allModes(mode)) next.roles[m] = { ...(next.roles[m] ?? {}), [role]: value };
+      next.roles = plainObj(next.roles);
+      for (const m of allModes(mode)) {
+        next.roles[m] = { ...plainObj(next.roles[m]), [role]: value };
+        expect(["roles", m, role], value, pair);
+      }
     } else {
       throw new Error(`unknown setting "${key}". Use thresholds.steady|tight|out, <mode>.<role> (mode ${MODES.join("/")} or all), effort.<mode>.<role>, enabled, delegate, pace, transcripts, when_out, fanout, limit_auto_pause, limit_auto_pause_at or records`);
     }
   }
   // Problems that were there before are dropped when the file is written out: only new ones stop it.
-  const problems = resolveConfig(next).problems.filter((p) => !before.has(p));
+  const resolved = resolveConfig(next);
+  const problems = resolved.problems.filter((p) => !before.has(p));
   if (problems.length) throw new Error(problems.join("; "));
+  // An old problem can still undo a new pair (thresholds that do not rise put all three back to the
+  // defaults). Then the pair would be dropped without a word: refuse, so nothing is written.
+  for (const { path, value, pair } of checks.values()) {
+    const got = path.reduce((o, k) => (o && typeof o === "object" ? o[k] : undefined), resolved);
+    if (got !== value) throw new Error(`"${pair}" would not take effect${resolved.problems.length ? ` (${resolved.problems.join("; ")})` : ""}. Nothing was saved: fix that first, or run config reset`);
+  }
   return next;
 }
 
@@ -550,11 +694,68 @@ const fixedNote = (problems) => {
 export const HOOK_COMMANDS = ["hook", "agent-hook", "agent-start", "agent-stop", "session-start", "pre-compact"];
 /** The other hook commands and their handlers. Each returns { out, code }; `out` is printed. */
 const NEW_HOOKS = {
-  "agent-start": (ctx) => pause.agentStart(ctx),
-  "agent-stop": (ctx) => costs.agentStop(ctx),
-  "session-start": (ctx) => records.sessionStart(ctx),
-  "pre-compact": (ctx) => records.preCompact(ctx),
+  "agent-start": (m, ctx) => m.pause.agentStart(ctx),
+  "agent-stop": (m, ctx) => m.costs.agentStop(ctx),
+  "session-start": (m, ctx) => m.records.sessionStart(ctx),
+  "pre-compact": (m, ctx) => m.records.preCompact(ctx),
 };
+/**
+ * The heartbeat event each hook command stamps in sessions.json (item 13). The gate and pre-compact
+ * never stamp: the gate's fast path reads no file, and pre-compact adds nothing.
+ */
+export const STAMP_EVENTS = Object.freeze({ hook: "prompt", "agent-hook": "agent-call", "agent-start": "start", "agent-stop": "stop", "session-start": "session" });
+
+/**
+ * One hook command, after main has refused extra arguments and read stdin. Returns the text to print,
+ * or "". Order: switched off means no stamp and no module; else stamp this session first (inside its
+ * own try, so a failed stamp changes nothing), then build ctx (with `others` for this session) and run
+ * the command's own work. `mods` is { sessions, costs, pause, records }, injectable for tests.
+ */
+export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods = MODULES, spawnRefresh = defaultSpawn, sourceDir = dirname(SELF), build = buildBudget, onOut = null, agentCallWaitMs = AGENT_CALL_WAIT_MS } = {}) {
+  if (!HOOK_COMMANDS.includes(cmd)) throw new Error(`unknown hook command "${cmd}"`);
+  const modules = [mods.sessions, mods.costs, mods.pause, mods.records];
+  const sessionsMod = mods.sessions;
+  let off = false;
+  try {
+    off = isOff(dir);
+  } catch {}
+  if (!off && STAMP_EVENTS[cmd]) {
+    try {
+      // agent-stop stamps here, before costs.agentStop, whatever `transcripts` is.
+      await sessionsMod.stampSession(dir, STAMP_EVENTS[cmd], input, nowMs, { cwd: safeCwd(input) });
+    } catch {}
+  }
+  if (cmd === "hook") return hook(dir, { nowMs, spawnRefresh, sourceDir, input, modules, sessionsMod, build });
+  if (cmd === "agent-hook") {
+    // One JSON line with the Budget line as context for the model, or nothing at all.
+    const text = agentHook(dir, { nowMs, spawnRefresh, input, modules, sessionsMod, build });
+    const out = text ? JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } }) : "";
+    // The line goes out first, so a slow cost module never holds it.
+    try {
+      onOut?.(out);
+    } catch {}
+    // Then the cost module notes the agent's kind, from the same input. It never prints. The wait is
+    // bounded, so the hook ends well inside its timeout.
+    try {
+      if (!off) {
+        const call = Promise.resolve().then(() => mods.costs.onAgentCall(makeCtx(dir, { nowMs, input, sessionsMod })));
+        quiet(call);
+        let timer;
+        await Promise.race([call.catch(() => {}), new Promise((res) => (timer = setTimeout(res, agentCallWaitMs)))]);
+        clearTimeout(timer);
+      }
+    } catch {}
+    return out;
+  }
+  // Switched off: nothing runs and nothing is printed.
+  if (off) return "";
+  try {
+    const r = await NEW_HOOKS[cmd](mods, makeCtx(dir, { nowMs, input, sessionsMod }));
+    return r && typeof r.out === "string" ? r.out : "";
+  } catch {
+    return "";
+  }
+}
 
 /** Run the CLI. Returns the exit code. hook-entry.mjs calls this for every hook command. */
 export async function main(argv) {
@@ -569,34 +770,36 @@ export async function main(argv) {
 
   switch (cmd) {
     case "hook":
-      only();
-      console.log(hook(dir));
-      return 0;
-
-    case "agent-hook": {
-      only();
-      // One JSON line with the Budget line as context for the model, or nothing at all.
-      const text = agentHook(dir);
-      if (text) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } }));
-      // Then the cost module notes the agent's kind. It never prints: this hook's output is the line only.
-      try {
-        if (!isOff(dir)) costs.onAgentCall(makeCtx(dir));
-      } catch {}
-      return 0;
-    }
-
+    case "agent-hook":
     case "agent-start":
     case "agent-stop":
     case "session-start":
     case "pre-compact": {
+      // Refuse first, before any read or write. A refused `hook` still prints the safe fallback (below).
       only();
-      // Fail open: whatever happens, exit 0. Switched off: nothing runs and nothing is printed.
+      guardHook(cmd);
+      // Switched off: no module reads the input, so it is not read at all.
+      let off = false;
       try {
-        if (isOff(dir)) return 0;
-        const input = await hookInput();
-        const r = await NEW_HOOKS[cmd](makeCtx(dir, { input }));
-        if (r && typeof r.out === "string" && r.out) console.log(r.out);
+        off = isOff(dir);
       } catch {}
+      const input = off ? null : await hookInput();
+      // Note that this hook ran, for doctor: at most once per 10 minutes per command. Never throws.
+      stampSeen(dir, cmd, { v: VERSION, from: dirname(SELF) });
+      // `hook` always prints one line; the others print only when they have something to say.
+      const print = (out) => {
+        if (hookState.printed) return;
+        if (!out && cmd !== "hook") return;
+        hookState.printed = true;
+        console.log(out || SAFE_FALLBACK);
+      };
+      let out = "";
+      try {
+        out = await runHook(cmd, dir, { input, onOut: print });
+      } catch {
+        out = cmd === "hook" ? SAFE_FALLBACK : "";
+      }
+      print(out);
       return 0;
     }
 
@@ -639,7 +842,7 @@ export async function main(argv) {
         if (lockHeld(p.lock)) await waitForLock(p.lock, 35_000);
         const r = await refresh(dir);
         if (r.busy) await waitForLock(p.lock, 35_000);
-        console.log(currentBudget(dir).line);
+        console.log(liveBudget(dir).line);
       } catch (e) {
         let line = SAFE_FALLBACK;
         try {
@@ -659,7 +862,7 @@ export async function main(argv) {
         // Switched off: a plain refresh does nothing. With --force it checks as usual, and the line is the off line.
         if (!flag("--quiet")) {
           console.error("The model budget is off (config set enabled=on turns it on).");
-          console.log(r.budget.line);
+          console.log(liveBudget(dir).line);
         }
         return 0;
       }
@@ -668,7 +871,7 @@ export async function main(argv) {
       } else {
         if (r.ran && !r.ok) console.error(`Check failed: ${r.error}`);
         else if (!r.ran) console.error(r.busy ? "Another check is running." : "Reading is under 15 minutes old (use --force to check anyway).");
-        console.log(r.budget.line);
+        console.log(liveBudget(dir).line);
       }
       return r.ok ? 0 : 1;
     }
