@@ -10,7 +10,7 @@
 //   before its start, at minus the stop time. It lives 10 minutes;
 // - u: US dollars per hour, from transcript tails, with transcripts=on only.
 
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectRoot, readJson, readTail, shortHash, writeAtomic } from "./files.mjs";
 import { projectsDir, usageFromLine } from "./transcripts.mjs";
@@ -130,19 +130,24 @@ function tidy(all, nowS, self = null) {
 
 // ---------- lock ----------
 
-/** Take sessions.lock within `waitMs`. Returns a token, or null. A lock older than LOCK_STALE_MS is broken. */
+/**
+ * Take sessions.lock within `waitMs`. Returns { token, ino }, or null. A lock older than LOCK_STALE_MS is
+ * broken. The file holds the pid and time, for a person reading it.
+ */
 export function takeLock(path, waitMs) {
   const end = Date.now() + waitMs;
   const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}\n`;
   for (;;) {
     try {
       const fd = openSync(path, "wx", 0o600);
+      let st = null;
       try {
         writeFileSync(fd, token);
+        st = fstatSync(fd, { bigint: true });
       } finally {
         closeSync(fd);
       }
-      return token;
+      return { token, ino: st.ino, mtime: st.mtimeNs };
     } catch (e) {
       if (e.code !== "EEXIST") return null; // no folder, or not writable
       try {
@@ -159,10 +164,16 @@ export function takeLock(path, waitMs) {
   }
 }
 
-/** Remove the lock only when it is still ours. */
-export function releaseLock(path, token) {
+/**
+ * Remove the lock only when it is still ours (it may have gone stale and been taken by another run).
+ * Checked by inode and modification time (an inode number can be reused at once on Linux), which saves
+ * a read of a freshly written file (about 1 ms here); by the token where the platform gives no inode.
+ */
+export function releaseLock(path, held) {
   try {
-    if (statSync(path).size <= 256 && readFileSync(path, "utf8") === token) rmSync(path, { force: true });
+    const st = statSync(path, { bigint: true });
+    const ours = held.ino ? st.ino === held.ino && st.mtimeNs === held.mtime : st.size <= 256n && readFileSync(path, "utf8") === held.token;
+    if (ours) rmSync(path, { force: true });
   } catch {}
 }
 
