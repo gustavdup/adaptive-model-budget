@@ -7,10 +7,10 @@
 // costs at most one more grace call or one repeated resume sentence.
 //
 // The gate's slow path lives here (gateRun), so tests can drive it. gate.mjs is a thin entry.
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { NEAR_RESET_MIN, VERSION, pauseLevel, parseLimits, resolveConfig, sameReset } from "./core.mjs";
-import { projectRoot, projectSlug, progressDir, readJson, renameRetry, shortHash, stampSeen, writeAtomic } from "./files.mjs";
+import { lockHeld, projectRoot, projectSlug, progressDir, readJson, releaseLock, renameRetry, shortHash, stampSeen, takeLock, writeAtomic } from "./files.mjs";
 
 /**
  * How a paused subagent hears of the pause. Live test T1 passed: the deny reason reaches the agent,
@@ -32,8 +32,7 @@ export const RESUME_FOR_MS = 7 * 24 * 3_600_000;
 export const MAX_RESET_AHEAD_MS = 6 * 3_600_000;
 /** The gate starts a background refresh when the reading is older than this and 5h is tight or worse. */
 export const GATE_REFRESH_MS = 5 * 60_000;
-/** refresh.lock rules, the same as budget.mjs: stale after 60 s. `pause on|off` waits up to 2 s for it. */
-const LOCK_STALE_MS = 60_000;
+/** refresh.lock: the rules are in files.mjs (stale after 60 s). `pause on|off` waits up to 2 s for it. */
 const LOCK_WAIT_MS = 10_000;
 /** Caps that keep grace.json (written compact) well under the 16 KB read cap. */
 export const MAX_AGENTS = 60;
@@ -276,13 +275,7 @@ function writeText(path, text) {
   renameRetry(tmp, path);
 }
 
-const lockFresh = (path, nowMs) => {
-  try {
-    return nowMs - statSync(path).mtimeMs <= LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-};
+const lockFresh = (path, nowMs) => lockHeld(path, nowMs);
 
 /**
  * Start the background refresh when the reading is over GATE_REFRESH_MS old and 5h is tight or worse.
@@ -508,41 +501,7 @@ export function agentStart(ctx, channel = PAUSE_CHANNEL) {
   return { out: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: START_NOTE } }), code: 0 };
 }
 
-// ---------- refresh.lock (a copy of the rules in budget.mjs) ----------
-
-function takeLock(path) {
-  const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}\n`;
-  for (let i = 0; i < 2; i++) {
-    try {
-      const fd = openSync(path, "wx", 0o600);
-      writeFileSync(fd, token);
-      closeSync(fd);
-      return token;
-    } catch (e) {
-      if (e.code === "ENOENT") {
-        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        continue;
-      }
-      if (e.code !== "EEXIST") throw e;
-      try {
-        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
-          rmSync(path, { force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      return null;
-    }
-  }
-  return null;
-}
-
-function releaseLock(path, token) {
-  try {
-    if (statSync(path).size <= 256 && readFileSync(path, "utf8") === token) rmSync(path, { force: true });
-  } catch {}
-}
+// ---------- refresh.lock (takeLock and releaseLock live in files.mjs) ----------
 
 async function lockWithin(path, maxMs) {
   const end = Date.now() + maxMs;

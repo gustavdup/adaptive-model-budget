@@ -262,3 +262,53 @@ export function stampSeen(dir, command, { nowMs = Date.now(), v = "", from = "" 
     return false;
   }
 }
+
+// ---------- refresh.lock (one copy, used by budget.mjs and pause.mjs) ----------
+
+/** A lock older than this is stale and may be taken over. */
+export const LOCK_STALE_MS = 60_000;
+
+/** Returns a token when the lock was taken, else null. Throws only when the folder cannot be written. */
+export function takeLock(path) {
+  const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}\n`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = openSync(path, "wx", 0o600);
+      writeFileSync(fd, token);
+      closeSync(fd);
+      return token;
+    } catch (e) {
+      if (e.code === "ENOENT") {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        continue;
+      }
+      if (e.code !== "EEXIST") throw e; // cannot write the folder: let the caller say so
+      try {
+        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
+          rmSync(path, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Remove the lock only if it is still ours (it may have gone stale and been taken by another run). */
+export function releaseLock(path, token) {
+  try {
+    if (statSync(path).size <= 256 && readFileSync(path, "utf8") === token) rmSync(path, { force: true });
+  } catch {}
+}
+
+/** Whether a lock younger than LOCK_STALE_MS is there, at `nowMs`. */
+export function lockHeld(path, nowMs = Date.now()) {
+  try {
+    return nowMs - statSync(path).mtimeMs <= LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}

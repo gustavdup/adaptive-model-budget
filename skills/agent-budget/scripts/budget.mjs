@@ -32,7 +32,7 @@ import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
 import { installJob, jobStatus, syncJobScripts, uninstallJob } from "./job.mjs";
-import { progressDir, readJson, readStdin, shortHash, stampSeen, writeAtomic } from "./files.mjs";
+import { lockHeld, progressDir, readJson, readStdin, releaseLock, shortHash, stampSeen, takeLock, writeAtomic } from "./files.mjs";
 import * as sessions from "./sessions.mjs";
 import * as costs from "./costs.mjs";
 import * as pause from "./pause.mjs";
@@ -40,7 +40,6 @@ import * as records from "./records.mjs";
 import * as doctor from "./doctor.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
-const LOCK_STALE_MS = 60_000;
 export const OWN_FILES = [
   "config.json", "limits.json", "budget.json", "history.json", "agent-hook.json", "refresh.lock", "run.log", "bin",
   // 1.4.0
@@ -324,49 +323,6 @@ export function liveBudget(dir, { nowMs = Date.now(), modules = FEATURES, sessio
 
 // ---------- refresh (with a lock, so open sessions never fetch twice at once) ----------
 
-/** Returns a token when the lock was taken, else null. */
-function takeLock(path) {
-  const token = `${process.pid} ${Date.now()} ${Math.random().toString(36).slice(2)}\n`;
-  for (let i = 0; i < 2; i++) {
-    try {
-      const fd = openSync(path, "wx", 0o600);
-      writeFileSync(fd, token);
-      closeSync(fd);
-      return token;
-    } catch (e) {
-      if (e.code === "ENOENT") {
-        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        continue;
-      }
-      if (e.code !== "EEXIST") throw e; // cannot write the folder: let the caller say so
-      try {
-        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
-          rmSync(path, { force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      return null;
-    }
-  }
-  return null;
-}
-
-/** Remove the lock only if it is still ours (it may have gone stale and been taken by another run). */
-function releaseLock(path, token) {
-  try {
-    if (statSync(path).size <= 256 && readFileSync(path, "utf8") === token) rmSync(path, { force: true });
-  } catch {}
-}
-
-const lockHeld = (path) => {
-  try {
-    return Date.now() - statSync(path).mtimeMs <= LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-};
 
 /** True when the user has switched the whole model budget off. */
 const isOff = (dir) => loadConfig(dir).enabled === "off";
