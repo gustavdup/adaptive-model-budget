@@ -29,7 +29,7 @@ The first line counts the checks. Each check after it starts with `ok`, `warn` o
 
 Common causes:
 
-- **hooks: never.** The plugin's hooks have not run. The plugin may be disabled, Claude Code may need a restart, or Claude Code may be older than 2.1.301. A skill copied on its own has no hooks: doctor then says so at `ok`.
+- **hooks: never.** The plugin's hooks have not run. The plugin may be disabled, Claude Code may need a restart, Claude Code may be older than 2.1.301, or `node` is not on the PATH that Claude Code starts with. A skill copied on its own has no hooks: doctor then says so at `ok`.
 - **claude: fail.** The usage check cannot find or start Claude Code. The fix is `MODEL_BUDGET_CLAUDE` set to the full path of `claude` (on Windows, `claude.exe` or the npm `claude.cmd`).
 - **reading: fail.** Three or more usage checks failed in a row. The claude check usually says why.
 - **versions: warn.** The background job still has an older copy of the scripts. The next prompt copies the new ones over.

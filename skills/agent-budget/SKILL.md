@@ -1,6 +1,6 @@
 ---
 name: agent-budget
-description: Pick the model and effort for subagents from the Budget line, which shows how much of the user's Claude plan is left. Use for any task bigger than a quick fix or a question, and whenever you spawn subagents or split work into plan, build, review, final check or mechanical roles. Also use to pause or resume subagents near the 5h limit, to resume unfinished agent checkpoints, and when the user asks to set up, show or change their model budget.
+description: Pick the model and effort for subagents from the Budget line, which shows how much of the user's Claude plan is left. The line alone does not carry the rules, so load this skill first whenever you spawn, plan, list or brief any subagent (even only to describe them), split work into plan, build, review, final check or mechanical roles, or resume agent checkpoints, and for any task bigger than a quick fix or a question while a Budget line is in context. Also use to pause or resume subagents near the 5h limit, and when the user asks to set up, show or change their model budget.
 allowed-tools:
   - Bash(node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs")
   - Bash(node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" show)
@@ -23,13 +23,13 @@ allowed-tools:
 Each prompt carries one Budget line from the model-budget hook, like this:
 
 ```
-Budget: 5h 20% open (resets in 2h) · week 10% open (resets in 4d4h) · Fable 10% open. Plan fable high, build opus medium, review fable high, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first. Hard tasks: plan and review one effort level up.
+Budget: 5h 20% open (resets in 2h) · week 10% open (resets in 4d4h) · Fable 10% open. Plan fable high, build opus medium, review fable high, mechanical sonnet low. Medium and large tasks: review in a subagent; for large ones, plan on the plan model first. Parallel agents: up to 3. Hard tasks: plan and review one effort level up.
 ```
 
 Each role has a model and then an effort level for its subagents. The line already applies the user's settings, how fast each limit is being used, and the time left before it resets:
 
-- "On pace for 140%" means the window would reach 140 % at its reset at this rate, so its mode was moved. Once there is enough history, pace follows the user's own weekly rhythm.
-- "Enough left" means more of the limit is left than the user is likely to use before it resets, so it counts as open. Saving it would only waste it: treat it as any open limit.
+- "on pace for 140%" means the window would reach 140 % at its reset at this rate, so its mode was moved. Once there is enough history, pace follows the user's own weekly rhythm.
+- "enough left" means more of the limit is left than the user is likely to use before it resets, so it counts as open. Saving it would only waste it: treat it as any open limit.
 - "Heavy day" or "Quiet day" means today is far from the user's usual by this time. The modes already allow for it.
 
 Read the line and follow it. The aim is the best work the budget allows: spend freely while there is room, and save only when the line says a limit needs it. Decide for yourself and keep going. Ask the user only where this skill says to.
@@ -63,7 +63,7 @@ This happens when the hook is not installed, or when only this skill was copied.
 node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs"
 ```
 
-This usually takes a few seconds, and at most about a minute. It refreshes the reading if it is over 15 minutes old and prints the line. If it fails, the line it prints says so and gives the fallback.
+This usually takes a few seconds, and at most about a minute. It refreshes the reading if it is over 15 minutes old and prints the line. If it fails, the line it prints says so and gives the fallback. With no hook, this line is the only one: use its "Parallel agents" number as it is.
 
 ## Keep the line current
 
@@ -72,7 +72,7 @@ The line is as old as the prompt it came with. Run the same command again, and u
 - **The line says "Fallback"** and the task is medium or large. The first prompt after a break often has a stale reading.
 - **A turn runs long.** Before each new phase or fan-out, once about 15 minutes have passed since the line. Subagents spend fast, and no new prompt brings a new line.
 
-A line printed by this command (or by `refresh --force`) may lack the "Parallel agents", pause, other-sessions and resume sentences. Never read their absence there as "no pause" or "no cap". The line from the last prompt or "Budget update" is the authority for them: keep its number and its pause until a later prompt's line or update drops them. While a pause is on, start no agents.
+A line printed by this command (or by `refresh --force`) carries the same pause, resume and "Parallel agents" sentences as the hook's line, with one difference: it cannot tell which session is asking. So its other-sessions note counts this session and its own agents, and its "Parallel agents" number is already less your own running agents, so it can be smaller or missing. Never read that as "no cap": keep the number from the last prompt's line or "Budget update". Never tell the user about another session from this line alone. It never carries the "Context" sentence. While it shows a pause sentence, start no agents.
 
 A "Budget update" that arrives after a subagent call replaces the earlier line. Follow it from there on. Subagents already running may finish.
 
@@ -142,7 +142,7 @@ A "Budget update" that arrives after a subagent call replaces the earlier line. 
 - **Other kinds of agent:** the number is for build agents. For other kinds, `cost` can scale it: a kind that costs twice as much, half as many. Never more than the number. When `cost` is off or has too few samples, use the number as it is.
 - **Bringing the work back:** as the user's task allows. Without the user's say to commit, apply it uncommitted. Never merge into the default branch, never push.
 
-Details and brief blocks: [references/fan-out.md](references/fan-out.md). Read it before the first checkpointed agent in a session.
+More detail on sizing and on reading progress files: [references/fan-out.md](references/fan-out.md). The brief blocks are below, under "Brief blocks".
 
 ## Checkpoints
 
@@ -150,19 +150,76 @@ Details and brief blocks: [references/fan-out.md](references/fan-out.md). Read i
 
 - **Who gets it:** build agents of a large task, agents in a fan-out of three or more, and any agent likely to run over about 10 minutes. Never review, final check or search agents, even in a large fan-out. Only agents given the brief block keep a progress file or are ever resumed.
 - **Where:** run `progress-dir` once and use the absolute folder it prints. In a git repo it is `<repo root>/.session/agents/`, hidden from git through `info/exclude`. Outside a repo it is under `~/.config/model-budget/progress/`.
-- **Before you spawn,** write the agent's `<id>-progress.md` yourself with the header from the reference: brief summary, role, model, effort, this session's tag, worktree and branch. A new session can resume from that header alone. Pick an id no file in the folder uses yet.
-- **Worktree or shared tree:** say which in the brief, by its exact path and branch. Prefer worktree isolation when the Agent tool offers it. Only an agent in its own worktree commits; in a shared tree nobody commits or switches branch. Nobody pushes unless the user said so.
-- **Every other brief** gets one line: "If a tool call is refused for a Budget pause, write no file: stop and report what you have."
+- **This session's tag:** pick it once, for example the clock time of the first brief (`s1405`), and use it in every header. With session records on, write it into `RESUME.md`, so it survives a compaction.
+- **Before you spawn,** write the agent's `<folder>/<id>-progress.md` yourself with the header below. A new session can resume from that header alone. Pick an id no file in the folder uses yet. If the brief is long, save it too, as `<folder>/<id>-brief.md`, and add a line `brief file: <path>` to the header.
+- **Worktree or shared tree:** say which in the brief, by its exact path and branch. Prefer worktree isolation when the Agent tool offers it. Only an agent in its own worktree commits; in a shared tree nobody commits or switches branch. Nobody pushes.
+- **Every other brief** (review, final check, search and the rest) gets only the one line below, and no progress file, no PAUSE check and no end line.
 - **Refused writes:** when an agent reports that its write to the folder was refused, write its progress lines yourself, from its report.
+
+### Brief blocks
+
+Copy each block word for word. Fill in only the `<…>` slots and change no other word: the agents, and the resume, depend on these exact lines. Do not write your own version.
+
+**Header** of `<folder>/<id>-progress.md`, written by you before the spawn:
+
+```
+# <id> progress
+brief: <one-line summary of the task, and the files the agent owns>
+role: <role tag>, model: <model>, effort: <effort>
+session: <tag>
+worktree: <absolute path, or "shared">
+branch: <branch, or "none">
+```
+
+**Brief block** for an agent with a checkpoint. Put it at the top of the brief, before the task. Keep exactly one of the two tree lines (own worktree, or shared tree) and delete the other.
+
+```
+Hard rules (they come before the task):
+- Keep <folder>/<id>-progress.md: under its header, one line per finished step, and a "next:" line. Update it after every step.
+- Keep <folder>/<id>-notes.md for reasons and requests to file owners.
+- You work in your own worktree <path> on branch <branch>: commit there after each step. Never push.
+- You share the working tree: never commit, never switch branch, never push.
+- Before each step, check for a PAUSE file in <folder>. If it is there, write "PAUSED next: <step>" and stop.
+- If a tool call is refused and the reason names a Budget pause, do the same: write "PAUSED next: <step>", commit if you have your own worktree, and stop with a short report.
+- If a write to <folder> is refused, go on with the task and put the lines you would have written in your final report.
+- Start no subagents of your own. Never run the budget's pause commands and never set a wake-up.
+- End with DONE <commit or "no commit"> or STOPPED: <reason>, as the last line of the progress file.
+```
+
+**Every other brief** gets this one line instead:
+
+```
+If a tool call is refused for a Budget pause, write no file: stop and report what you have.
+```
+
+**Resume brief**, for a fresh agent that takes over a checkpoint ("Resume paused work"). The hard rules are repeated, because a resumed agent has not seen them. For an agent in its own worktree:
+
+```
+Resume task <id>. Read <folder>/<id>-progress.md (its header first), <folder>/<id>-notes.md, and the brief file if the header names one.
+Work in the worktree <path>. If it is gone, add a worktree for branch <branch>. Never check the branch out in a shared working tree. The branch wins if it disagrees with the progress file.
+Continue from the last "next:" line. Do not redo finished steps.
+<the brief block above, unchanged, with the own-worktree line>
+```
+
+For an agent whose header says `worktree: shared`:
+
+```
+Resume task <id>. Read <folder>/<id>-progress.md (its header first), <folder>/<id>-notes.md, and the brief file if the header names one.
+You share the working tree: never commit, never switch branch.
+Continue from the last "next:" line. Do not redo finished steps.
+<the brief block above, unchanged, with the shared-tree line>
+```
+
+The Agent description still starts with the role tag, for example `[build] api client`.
 
 ## Pause near the 5h limit
 
 The `limit_auto_pause` setting decides: `ask` (the default) puts the question on the line, `on` pauses without asking, `off` never pauses.
 
-- **The question.** Ask it once, with the time from the line. Until the user answers, start no subagent. Yes: run `pause on`. No: run `pause off`. If the user's next message does not answer it, take that as no and run `pause off`, so the question stops. Nobody pauses without the user's yes. A session that runs no subagents and plans none neither asks nor runs either command.
+- **The question.** Ask it once, with the time from the line. Until the user answers, start no subagent. Yes: run `pause on`. No: run `pause off`. If the user's next message does not answer it, take that as no and run `pause off`, so the question stops. With `ask`, nothing pauses without the user's yes. After a no, treat the line as saying "5h nearly out: finish what is running; one subagent at a time, no plan or final check" until a new line comes. A session that runs no subagents and plans none neither asks nor runs either command.
 - **If the command says a check is running,** run it once more. If `pause on` is refused because `limit_auto_pause` is `off`, tell the user in one line.
-- **While paused** (the line says "subagents must checkpoint and stop"): start no subagents. Running ones are refused tool calls with a Budget pause reason, write their checkpoint and stop. Do small steps yourself; do not take over their work.
-- **The wake-up.** Once, and only when this session has paused checkpointed agents of its own: when the checkpoint-and-stop sentence shows, or right after a yes, create one one-shot `CronCreate` task, if this session has the tool, at the clock time on the line, with this prompt:
+- **While paused** (the line says "subagents must checkpoint and stop"): start no subagents. Running ones have their command and file-changing calls (Bash, Edit, Write, MultiEdit, NotebookEdit) refused with a Budget pause reason, write their checkpoint and stop. An agent that only reads is not stopped: let it finish, and start no new one. Do small steps yourself; do not take over their work.
+- **The wake-up.** Set it once, and only when this session has paused checkpointed agents of its own. Do it when the checkpoint-and-stop sentence shows, or right after a yes. If this session has the `CronCreate` tool, create one one-shot task at the clock time on the line, with this prompt:
 
   ```
   Budget resume: the 5h limit has reset. Use the agent-budget skill, section "Resume paused work".
@@ -176,16 +233,16 @@ Use this after a "Budget resume" wake-up, when the line says "5h limit has reset
 
 1. Read the current line first. If it still says to start none, or "5h limit reached", wait.
 2. Go on only if the user's task still needs the work. If not, tell the user once, in one line, where the checkpoints are and how to close them.
-3. In the checkpoint folder, take each `*-progress.md` changed in the last 7 days whose last non-empty line is not `DONE …` or `STOPPED: …`. Those two end markers are never resumed. Mention older files to nobody.
-4. Resume a file only when its `session:` tag is this session's, or when its owner session is gone: no other-sessions note on the hook's line and the file unchanged for 120 minutes. If you no longer know your own tag, treat every file as another session's. Skip agents still running in this session.
-5. For each, start a fresh agent on the same role, with the model and effort the line now gives, using the resume brief from the reference. It works in the worktree named in the header, never in the user's own working tree. Fan-out limits apply.
+3. In the checkpoint folder, take each `*-progress.md` changed in the last 7 days whose last non-empty line is not `DONE …` or `STOPPED: …`. Those two end markers are never resumed. Do not mention older files.
+4. Resume a file only when its `session:` tag is this session's, or when its owner session is gone: no other-sessions note on the hook's line and the file unchanged for 120 minutes. If you no longer know your own tag (look in `RESUME.md` first), treat every file as another session's. Skip agents still running in this session. If you skip a file because another session owns it, tell the user once, in one line: which checkpoints are waiting, and that they can say to resume them now. The user's say is enough to resume them.
+5. For each, start a fresh agent on the same role, with the model and effort the line now gives, using the resume brief under "Brief blocks", copied word for word. It works in the worktree named in the header. A header that says `shared` means the shared working tree: the resumed agent works there, and never commits or switches branch. Never move a worktree agent's work into the user's own working tree. Fan-out limits apply.
 6. A stopped agent's context is gone. Never wait for it to continue.
 
 **Closing a checkpoint.** To close one that will not be resumed, append a last line `STOPPED: <reason>`, for example `STOPPED: closed by the user`. Tell the user they can do the same by hand.
 
 ## What a plan costs
 
-`cost` (needs `transcripts=on`) prints what each kind of agent has cost, in API-equivalent dollars. Before a fan-out of three or more you may add up the planned agents. Tell the user in one line only when every planned kind shows `measured` and the output says `Calibration: stable`, for example: "This plan: about 30 % of the 5h limit (40 % used now), about 4 % of the week." Otherwise say nothing about cost.
+`cost` (needs `transcripts=on`) prints what each kind of agent has cost, in API-equivalent dollars. Before a fan-out of three or more you may add up the planned agents. Tell the user in one line only when every planned kind shows `measured` and the output says `Calibration: stable`, for example: "This plan: about 30 % of the 5h limit (40 % used now), about 4 % of the week." Leave the week out when its column shows `-`. Otherwise say nothing about cost.
 
 ## When the reading is stale or missing
 
@@ -201,25 +258,23 @@ For a medium or large task, first try for a fresh reading (see "Keep the line cu
 
 ## Setup, show and change
 
-When the user asks for these, run the script with the matching command. Show the output. `progress-dir`, `cost`, `pause on` and `pause off` are also for your own use, as the sections above say. Changing settings (`config set`, `init`, `reset`) asks the user for permission first: that is on purpose, because the settings are theirs.
+When the user asks for these, run the script with the matching command. Show the output. Run the pre-approved ones (`show`, `refresh --force`, `progress-dir`, `cost`, `pause on`, `pause off`) exactly as written, so they match the pre-approved rule: copy the command alone, with nothing after it. `progress-dir`, `cost`, `pause on` and `pause off` are also for your own use, as the sections above say. Changing settings (`config set`, `init`, `reset`) asks the user for permission first: that is on purpose, because the settings are theirs.
 
-```
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" show                  # reading, pace, thresholds, model and effort tables, job
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" config init           # write every setting out to config.json
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" config set KEY=VALUE  # change settings, see below
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" config reset          # back to the defaults
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" refresh --force       # check usage now
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" progress-dir          # the checkpoint folder for this project
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" cost                  # measured cost per kind of agent
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" pause on              # main session only, after the user's yes
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" pause off             # main session only, after a no, no answer, or the user's ask
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" job on|off|status     # optional 15-minute background check; only when the user asks
-node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" uninstall --yes       # only when the user asks and confirms: removes the job and all settings
-```
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" show`: the reading, pace, thresholds, model and effort tables, and the job.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" config init`: write every setting out to config.json.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" config set KEY=VALUE`: change settings, see below.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" config reset`: back to the defaults.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" refresh --force`: check usage now.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" progress-dir`: the checkpoint folder for this project.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" cost`: measured cost per kind of agent.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" pause on`: main session only, after the user's yes.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" pause off`: main session only, after a no, no answer, or the user's ask.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" job on|off|status`: the optional 15-minute background check; only when the user asks.
+- `node "${CLAUDE_SKILL_DIR}/scripts/budget.mjs" uninstall --yes`: only when the user asks and confirms. It removes the job and all settings.
 
 These are the settings keys:
 
-- `enabled`: `on` or `off`. Off switches the whole model budget off: no line to follow, no usage checks.
+- `enabled`: `on` or `off`. Off switches the whole model budget off: no line to follow, and no usage checks unless the user forces one.
 - `thresholds.steady`, `thresholds.tight` and `thresholds.out`: whole numbers from 1 to 99, rising in that order.
 - `<mode>.<role>`:
   - The mode is `open`, `steady`, `tight`, `out`, `exhausted`, or `all` for all modes.

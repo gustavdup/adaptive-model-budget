@@ -21,62 +21,19 @@ Detail for the agent-budget skill: how to split work over parallel subagents, an
 - Every agent in a fan-out of three or more.
 - Any agent likely to run for more than about 10 minutes.
 
-Never review, final check or search agents, even inside a large fan-out: the exclusion wins. Only agents given the brief block keep a progress file or are ever resumed. Every other brief gets this one line instead:
-
-```
-If a tool call is refused for a Budget pause, write no file: stop and report what you have.
-```
+Never review, final check or search agents, even inside a large fan-out: the exclusion wins. Only agents given the brief block keep a progress file or are ever resumed. Every other brief gets the one Budget pause line from the skill instead.
 
 ## Before you spawn
 
-1. Run `progress-dir` once. It prints the absolute checkpoint folder: `<repo root>/.session/agents/` in a git repo, or a folder under `~/.config/model-budget/progress/` outside one. That is `<folder>` below.
-2. Pick this session's tag once, for example the clock time of the first brief (`s1405`), and use it in every header. That is `<tag>`.
+1. Run `progress-dir` once. It prints the absolute checkpoint folder: `<repo root>/.session/agents/` in a git repo, or a folder under `~/.config/model-budget/progress/` outside one. That is `<folder>`.
+2. Pick this session's tag once, for example the clock time of the first brief (`s1405`), and use it in every header. That is `<tag>`. With session records on, write the tag into `RESUME.md`, so it survives a compaction.
 3. Give each agent a short id that no file in the folder uses yet, for example `api-1`. That is `<id>`.
 4. Decide the agent's tree. Prefer worktree isolation when the Agent tool offers it. Note the exact path and branch.
-5. Write `<folder>/<id>-progress.md` yourself, with this header:
+5. Write `<folder>/<id>-progress.md` yourself, with the header from the skill. If the brief is long, save it too, as `<folder>/<id>-brief.md`, and add a line `brief file: <path>`. A new session can resume from the header and that file alone.
 
-```
-# <id> progress
-brief: <one-line summary of the task, and the files the agent owns>
-role: <role tag>, model: <model>, effort: <effort>
-session: <tag>
-worktree: <absolute path, or "shared">
-branch: <branch, or "none">
-```
+## The blocks
 
-If the brief is long, save it too, as `<folder>/<id>-brief.md`, and add a line `brief file: <path>`. A new session can resume from the header and that file alone.
-
-## Brief block
-
-Put this at the top of the brief, before the task. Fill in `<folder>` and `<id>`, and keep exactly one of the two tree lines.
-
-```
-Hard rules (they come before the task):
-- Keep <folder>/<id>-progress.md: under its header, one line per finished step, and a "next:" line. Update it after every step.
-- Keep <folder>/<id>-notes.md for reasons and requests to file owners.
-- You work in your own worktree <path> on branch <branch>: commit there after each step. Never push.
-- You share the working tree: never commit, never switch branch, never push.
-- Before each step, check for a PAUSE file in <folder>. If it is there, write "PAUSED next: <step>" and stop.
-- If a tool call is refused and the reason names a Budget pause, do the same: write "PAUSED next: <step>", commit if you have your own worktree, and stop with a short report.
-- If a write to <folder> is refused, go on with the task and put the lines you would have written in your final report.
-- Start no subagents of your own. Never run the budget's pause commands and never set a wake-up.
-- End with DONE <commit or "no commit"> or STOPPED: <reason>, as the last line of the progress file.
-```
-
-The Agent description still starts with the role tag, for example `[build] api client`.
-
-## Resume brief
-
-Start a fresh agent on the same role, with the model and effort the line now gives, and this brief. Repeat the hard rules: a resumed agent has not seen them.
-
-```
-Resume task <id>. Read <folder>/<id>-progress.md (its header first), <folder>/<id>-notes.md, and the brief file if the header names one.
-Work in the worktree <path>. If it is gone, add a worktree for branch <branch>. Never check the branch out in a shared working tree. The branch wins if it disagrees with the progress file.
-Continue from the last "next:" line. Do not redo finished steps.
-<the hard rules from the brief block, unchanged>
-```
-
-For an agent that shared the working tree, replace the second line with: `You share the working tree: never commit, never switch branch.`
+The progress file header, the brief block, the one line for every other brief and the resume brief are in the skill itself, under "Brief blocks". Copy them from there word for word. Fill in only the `<…>` slots.
 
 ## Reading a progress file
 
