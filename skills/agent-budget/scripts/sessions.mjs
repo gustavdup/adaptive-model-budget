@@ -29,7 +29,7 @@ export const PRUNE_S = 24 * 3600; // entries unseen this long are dropped
 export const MAX_SESSIONS = 40;
 export const MAX_AGENTS = 12;
 /** Kept under the 16 KB read cap with room to spare. See the notes: 40 full entries do not fit in 8 KB. */
-export const MAX_BYTES = 14 * 1024;
+export const MAX_BYTES = 15 * 1024 + 512;
 /** Lock waits: a lost start undercounts (the unsafe side), so `start` waits longer. */
 export const WAIT_MS = { start: 1000, other: 200 };
 export const LOCK_STALE_MS = 2000;
@@ -425,7 +425,8 @@ export const spendRates = async (projectsRoot, nowMs, parse, usdOf, seen = null)
  * Handler, under refresh.lock: merge spend rates into sessions.json (under sessions.lock). With
  * transcripts=off every `u` is dropped. `deps` ({ parse, usdOf, root }) is for tests.
  */
-export const onRefresh = async (ctx, deps = {}) => {
+export const onRefresh = async (ctx, deps) => {
+  const d = isObj(deps) ? deps : {};
   const dir = ctx?.dir;
   if (!dir) return;
   const nowMs = fin(ctx.nowMs) ? ctx.nowMs : Date.now();
@@ -439,7 +440,7 @@ export const onRefresh = async (ctx, deps = {}) => {
     return;
   }
   const seen = {};
-  const rates = await spendRates(deps.root ?? projectsDir(ctx.env ?? process.env), nowMs, deps.parse ?? usageFromLine, deps.usdOf ?? priceUsd, seen);
+  const rates = await spendRates(typeof d.root === "string" ? d.root : projectsDir(ctx.env ?? process.env), nowMs, typeof d.parse === "function" ? d.parse : usageFromLine, typeof d.usdOf === "function" ? d.usdOf : priceUsd, seen);
   locked(dir, WAIT_MS.start, (all) => {
     for (const [k, e] of Object.entries(all.s)) {
       if (k in rates) e.u = rates[k];

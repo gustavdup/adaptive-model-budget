@@ -20,6 +20,7 @@ const read = (dir) => JSON.parse(readFileSync(join(dir, "sessions.json"), "utf8"
 const cfgDir = () => join(realpathSync(tempDir()), "cfg");
 const stamp = (dir, event, input, nowMs = NOW, opts = {}) => stampSession(dir, event, { session_id: "sess-A", ...input }, nowMs, { env: {}, ...opts });
 const H = (s) => shortHash(s);
+const s0 = (text) => JSON.parse(text).s;
 
 // ---------- stamp ----------
 
@@ -102,6 +103,7 @@ test("size: 40 full sessions stay under the 16 KB read cap; a busy machine stays
   }
   const text = readFileSync(join(dir, "sessions.json"), "utf8");
   assert.ok(text.length <= MAX_BYTES && text.length < 16 * 1024, `${text.length} bytes`);
+  assert.equal(Object.keys(s0(text)).length, 40, "40x12 fits whole");
   const s = parseSessions(JSON.parse(text)).s;
   assert.ok(Object.keys(s).length >= 30, "trim only at the edge");
   // 40 sessions with 3 agents each, more than any real machine runs: under 8 KB.
@@ -417,4 +419,15 @@ test("the lock is released only while it is still ours", async () => {
   assert.ok(existsSync(lock));
   releaseLock(lock, other);
   assert.ok(!existsSync(lock));
+});
+
+test("onRefresh ignores a second argument that is not deps (null or a limits-like object)", async () => {
+  for (const second of [null, { five: { used: 3 } }]) {
+    const dir = cfgDir();
+    const home = realpathSync(tempDir());
+    transcript(join(home, ".claude", "projects", "p", "sid-1.jsonl"), [line("k1", NOW - MIN, 1000)]);
+    await onRefresh({ dir, cfg: { transcripts: "on" }, env: safeEnv(dir, { HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") }), nowMs: NOW }, second);
+    // The real parser and prices are still stubs here: the entry is made, its rate 0 until they are built.
+    assert.ok(H("sid-1") in read(dir).s);
+  }
 });
