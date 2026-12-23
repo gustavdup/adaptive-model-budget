@@ -38,6 +38,7 @@ import * as costs from "./costs.mjs";
 import * as pause from "./pause.mjs";
 import * as records from "./records.mjs";
 import * as doctor from "./doctor.mjs";
+import { FIXTURES, fixtureFor } from "./fixtures.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 export const OWN_FILES = [
@@ -725,8 +726,40 @@ export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods
   }
 }
 
+/** The fixed lines of fixture mode (EVAL_MODEL_BUDGET_FIXTURE set). */
+export const FIXTURE_UNKNOWN = "Budget: unknown test fixture.";
+export const FIXTURE_REFUSED = "Budget test fixture mode: this command does nothing here.";
+
+/** A fixture's line, built with its fixed clock, or FIXTURE_UNKNOWN. Never reads or writes a file. */
+export function fixtureLine(name) {
+  try {
+    if (typeof name !== "string" || !Object.hasOwn(FIXTURES, name)) return FIXTURE_UNKNOWN;
+    const f = fixtureFor(name);
+    const line = buildBudget(f.limits, f.config, f.nowMs, f.history ?? null, f.extra ?? {}).line;
+    return typeof line === "string" && line ? clean(line) : FIXTURE_UNKNOWN;
+  } catch {
+    return FIXTURE_UNKNOWN;
+  }
+}
+
+/**
+ * The CLI in fixture mode (an eval): nothing reads or writes the config folder and nothing fetches.
+ * `check` (and `hook`) print the fixture's line; the other hook commands print nothing; every other
+ * command prints FIXTURE_REFUSED. Always exit 0, so the case runs on.
+ */
+function fixtureMain(cmd, rest, name) {
+  if ((cmd === "check" || cmd === "hook") && rest.length === 0) console.log(fixtureLine(name));
+  else if (!HOOK_COMMANDS.includes(cmd)) console.log(FIXTURE_REFUSED);
+  return 0;
+}
+
 /** Run the CLI. Returns the exit code. hook-entry.mjs calls this for every hook command. */
 export async function main(argv) {
+  // Fixture mode first, before any path is worked out (W3.3 m6): the eval never reaches the real folder.
+  if (process.env.EVAL_MODEL_BUDGET_FIXTURE !== undefined) {
+    const [fcmd = "check", ...frest] = argv;
+    return fixtureMain(fcmd, frest, process.env.EVAL_MODEL_BUDGET_FIXTURE);
+  }
   const dir = configDir();
   const [cmd = "check", ...rest] = argv;
   const flag = (f) => rest.includes(f);

@@ -187,6 +187,28 @@ test("fixture mode never reaches the real folder, even with a reading there", ()
   assert.deepEqual(readdirSync(dir).sort(), before);
 });
 
+test("fixture mode in the CLI: check prints the fixture line; no command reads, writes or fetches (W3.3 m6)", () => {
+  const parent = tmp();
+  const dir = join(parent, "model-budget");
+  const cwd = tmp();
+  mkdirSync(join(cwd, ".git"));
+  const env = { EVAL_MODEL_BUDGET_FIXTURE: "open" };
+  const entry = run(ENTRY, dir, ["hook"], { env });
+  for (const args of [["check"], []]) {
+    const r = run(BUDGET, dir, args, { env, cwd });
+    assert.deepEqual([r.status, r.stdout], [0, entry.stdout], args.join(" ") || "(none)");
+  }
+  assert.match(entry.stdout, /^Budget: /);
+  for (const args of [["refresh", "--force"], ["pause", "on"], ["progress-dir"], ["config", "set", "pace=off"], ["config", "init"], ["show"], ["doctor", "--check"], ["records", "init"], ["uninstall", "--yes"], ["job", "on"], ["cost"]]) {
+    const r = run(BUDGET, dir, args, { env, cwd });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "Budget test fixture mode: this command does nothing here.\n", ""], args.join(" "));
+  }
+  const bad = run(BUDGET, dir, ["check"], { env: { EVAL_MODEL_BUDGET_FIXTURE: "nope" }, cwd });
+  assert.deepEqual([bad.status, bad.stdout], [0, "Budget: unknown test fixture.\n"]);
+  assert.deepEqual(readdirSync(parent), [], "the config folder is never made");
+  assert.deepEqual(readdirSync(cwd), [".git"], "no .session folder");
+});
+
 // ---------- progress-dir ----------
 
 test("progress-dir prints the checkpoint folder, in a repo and outside one", () => {
