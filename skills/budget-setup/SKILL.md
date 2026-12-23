@@ -1,20 +1,92 @@
 ---
 name: budget-setup
-description: Set up or change the model budget (on or off, thresholds, model and effort per role, pace, transcript scan, delegation, what to do when a limit is nearly out, optional background job). Run by the user as a slash command.
+description: Set up or change the model budget (on or off, thresholds, model and effort per role, pace, parallel agents, pausing near the 5h limit, transcript reads, session records, early compaction, delegation, what to do when a limit is nearly out, optional background job). Run by the user as a slash command.
 disable-model-invocation: true
 allowed-tools:
   - Bash(node /*/agent-budget/scripts/budget.mjs show)
   - Bash(node "/*/agent-budget/scripts/budget.mjs" show)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" show)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" show)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" show)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" show)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs show)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" show)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" show)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" show)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" show)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" show)
   - Bash(node /*/agent-budget/scripts/budget.mjs config init)
   - Bash(node "/*/agent-budget/scripts/budget.mjs" config init)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" config init)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" config init)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" config init)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" config init)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs config init)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" config init)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" config init)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" config init)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" config init)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" config init)
   - Bash(node /*/agent-budget/scripts/budget.mjs config set *)
   - Bash(node "/*/agent-budget/scripts/budget.mjs" config set *)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" config set *)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" config set *)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" config set *)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" config set *)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs config set *)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" config set *)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" config set *)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" config set *)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" config set *)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" config set *)
   - Bash(node /*/agent-budget/scripts/budget.mjs job on)
   - Bash(node "/*/agent-budget/scripts/budget.mjs" job on)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" job on)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" job on)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" job on)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" job on)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs job on)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" job on)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" job on)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" job on)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" job on)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" job on)
   - Bash(node /*/agent-budget/scripts/budget.mjs job off)
   - Bash(node "/*/agent-budget/scripts/budget.mjs" job off)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" job off)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" job off)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" job off)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" job off)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs job off)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" job off)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" job off)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" job off)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" job off)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" job off)
+  - Bash(node /*/agent-budget/scripts/budget.mjs records init)
+  - Bash(node "/*/agent-budget/scripts/budget.mjs" records init)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" records init)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" records init)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" records init)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" records init)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs records init)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" records init)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" records init)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" records init)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" records init)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" records init)
   - Bash(node /*/agent-budget/scripts/budget.mjs refresh --force)
   - Bash(node "/*/agent-budget/scripts/budget.mjs" refresh --force)
+  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" refresh --force)
+  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" refresh --force)
+  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" refresh --force)
+  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" refresh --force)
+  - PowerShell(node /*/agent-budget/scripts/budget.mjs refresh --force)
+  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" refresh --force)
+  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" refresh --force)
+  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" refresh --force)
+  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" refresh --force)
+  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" refresh --force)
 ---
 
 # Budget setup
@@ -25,31 +97,62 @@ The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.m
 
 ## Steps
 
-1. Run `budget show` and show the user the output. It has the thresholds, pace, the model and effort tables, and whether the background job is on. On a first run these are the defaults.
+1. Run `budget show` and show the user the output. It has the thresholds, pace, the model and effort tables, the other settings, and whether the background job is on. On a first run these are the defaults.
    - If it says "Model budget: off", ask first whether to turn it on again (`budget config set enabled=on`). If the user wants it off, stop there. `config set enabled=off` switches it off at any time.
 
-2. Ask with AskUserQuestion, one question per item, as multiple choice:
+2. Ask with AskUserQuestion, as multiple choice. One call takes at most 4 questions with at most 4 options each, and the user can always pick "Other" and type an answer. So ask in the rounds below. For each item, say plainly what yes (or each option) means, as written here.
+
+   **Round 1: models and limits**
    - **Models.** "Keep these models?" The options are: keep, change some, or all Opus (no Fable). If they want changes, ask which mode and role in plain words. Then build `<mode>.<role>=<model>` pairs. The modes are open, steady, tight, out and exhausted, or `all` for all. The roles are plan, build, review, final_check and mechanical.
    - **Effort.** "Keep the subagent effort levels?" Show the effort table from `budget show`. The options are: keep, one level higher for plan and review, or change some. Build `effort.<mode>.<role>=<level>` pairs, using `all` for every mode when the level is the same. The levels are low, medium, high, xhigh and max.
    - **Pace.** "Move modes by how fast you are using each limit?" The options are: yes (the default) and no. With yes, a limit used fast for the time gone counts one mode tighter, and one used slowly near its reset counts one mode looser. No is `pace=off`.
-   - **Transcripts.** Ask only when pace is on: "Learn your weekly rhythm from Claude Code's transcripts on this machine, so pace fits you from day one?" The options are: no (the default) and yes. Say plainly what yes means: once a day, a background check goes through the transcripts in `~/.claude/projects` from the last 35 days. It keeps and uses only the time and token counts of each reply. It never keeps, prints or sends any text, it stores only 42 numbers, and nothing leaves the machine. With no, the rhythm is learnt from the plugin's own readings over 2 to 3 weeks. Yes is `transcripts=on`.
    - **Limits.** "Keep the thresholds (steady 50 %, tight 75 %, out 90 %)?" The options are: keep, a bit earlier (40 / 65 / 85), a bit later (60 / 80 / 95), or custom.
+
+   **Round 2: how Claude works with subagents**
    - **Delegation.** Ask when plan and review should go to subagents:
      - `bigger` (the default): a review subagent for medium tasks, and for large ones planning on the plan model too.
      - `always`: every task.
      - `spawn_only`: only when spawning anyway.
    - **When a limit is nearly out.** "A large task comes in while the 5h or weekly limit is nearly out. What should Claude do?" The options are: ask me (the default, `when_out=ask`: one question, go on lean or wait for the reset), go on lean without asking (`when_out=lean`), or do not start it (`when_out=wait`: Claude says when the limit resets). Small and medium tasks always go on.
-   - **Background job.** "Check usage every 15 minutes in the background, even with no session open?" The options are: no (the default) and yes. Say what each means:
+   - **Parallel agents.** "How many subagents may run at once, at most?" The options are: 6 (the default), 3, 10, or 1 (one at a time). Say what it means: this is one cap for every Claude Code session on this machine together, not a cap per session. Agents running in another local session count against it. The Budget line then says "Parallel agents: up to N", sized from what is left of the 5h limit, and never more than this cap. With 1, the line never offers parallel agents. Any whole number from 1 to 12 works (`fanout=N`).
+   - **Pause near the 5h limit.** "When the 5h limit is nearly used up, should running subagents pause until it resets?" The options are:
+     - Ask me each time (the default, `limit_auto_pause=ask`): at the level, Claude asks once per 5h window whether to pause the subagents until the reset. If the user does not answer, nothing pauses.
+     - Pause without asking (`limit_auto_pause=on`).
+     - Never pause (`limit_auto_pause=off`): agents run on until Claude Code itself stops at the limit.
+     Say what a pause means: each subagent's next tool calls are refused with a note to save its progress and stop, after a few last calls to do so. The main session is not blocked. After the reset, Claude starts fresh agents from their progress files. Say the level: 95 % of the 5h limit by default. The level used is the higher of this and the "out" threshold. If the user wants another level (Other, or "at 90 %"), set `limit_auto_pause_at=N`, a whole number from 80 to 99.
+
+   **Round 3: what the plugin may read and keep**
+   - **Transcripts.** "Let the plugin read token counts from Claude Code's transcripts on this machine? (recommended)" The options are: yes (recommended) and no (the default). Say plainly what yes means:
+     - It reads only the time, the token counts and the model id of each reply in the transcripts under `~/.claude/projects` (or under `CLAUDE_CONFIG_DIR`, when that is set). It never reads, keeps, prints or sends any text, and nothing leaves the machine.
+     - It uses them three ways. Weekly rhythm: once a day, a background check goes through the last 35 days, so pace fits the user from day one; it stores only 42 numbers, and stops once 2 weeks of the plugin's own readings exist. Agent cost: when a subagent ends, its own transcript is read once, to learn what each kind of agent costs, which sizes "Parallel agents". Other sessions: at each usage check, the ends of up to 12 recently changed transcripts are read, to see how fast other sessions on this machine are spending.
+     - With no, the rhythm is learnt from the plugin's own readings over 2 to 3 weeks, the parallel agents number stays at a fixed 3 or 2, and other sessions are counted but their spend is not known.
+     Yes is `transcripts=on`.
+   - **Session records.** "Keep session records for this project, so work survives a compaction?" The options are: no (the default) and yes. Say plainly what yes means:
+     - It turns records on (`records=on`) and registers this project (`records init`). That makes a `.session/` folder at the project root with three short files: `RESUME.md`, `session-state.md` and `decisions.md`. Files that exist are never overwritten. In a git repo, `.session/` is hidden from git through `.git/info/exclude`; `.gitignore` is never touched.
+     - The plugin reads the token counts from the end (the last 256 KB) of this session's own transcript, to estimate how full the context is. Before Claude Code compacts, the Budget line asks Claude to update the records. After a compaction, a short part of the records (under about 1,800 characters) is put back into the context.
+     - Only registered projects are read. Records in a cloned repo that tracks its own `.session/` files are never put into the context.
+     - It covers this project only. For another project, run this setup again from there.
+   - **Background job.** Skip this on Windows: the job is not available there, and the hook refreshes the reading while you work. Elsewhere: "Check usage every 15 minutes in the background, even with no session open?" The options are: no (the default) and yes. Say what each means:
      - With no, the reading refreshes while you work, and after a long break the first prompt shows the fallback until the new reading arrives a few seconds later.
      - With yes, a launchd job (macOS) or a cron line (Linux) is installed.
+   - **Agents outside git repos.** "Do you run Claude Code in folders that are not git repos, with subagents?" The options are: no (the default) and yes, allow the progress folder. Say why it is asked: subagents save their progress in a checkpoint folder. In a git repo that is the project's `.session/agents/`. Outside a repo it is `~/.config/model-budget/progress/`, which is outside the project, so Claude Code refuses those writes unless a rule allows them. Say plainly what yes means: one allow rule in the user's Claude Code settings lets Claude, and its subagents, read and edit files in that one folder in every project, without asking. Nothing else is allowed.
+
+   **Round 4: early compaction (one question)**
+   - **Early compaction.** Ask only when the current folder is a project folder, not the home folder. "Compact this project's sessions earlier, at 75 % of the context, so less is lost?" The options are: no (the default) and yes. Say plainly what yes means: it adds `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` with the value `75` to this project's `.claude/settings.local.json`, a file that is not committed. It applies to this project only. Claude Code should then compact at about 75 % of the context instead of near the end. Say "should": it is a Claude Code setting that the plugin cannot check. It takes effect in the next session.
 
 3. Apply the answers:
    - Run `budget config init` first. It writes every setting out to `~/.config/model-budget/config.json`, keeping any the user already has, so the file is easy to edit by hand later.
    - Run `budget config set KEY=VALUE ...` with only the changed values, all in one call. If it prints an error, fix the values and ask again.
    - "All Opus" means `all.plan=opus all.review=opus all.final_check=none`.
-   - Run `budget job on` or `budget job off` to match the job answer. Only run `job on` when the user said yes.
+   - Run `budget job on` or `budget job off` to match the job answer. Only run `job on` when the user said yes. Never on Windows.
+   - Session records yes: run `budget records init` from the project folder after `config set records=on`. Show its output. Records no: leave `records` as it is; to turn records off for good, the value is `records=off`.
+   - Agents outside git repos yes: add the rule with the Edit tool, so the user sees the change and Claude Code asks before it is saved.
+     - The file is `~/.claude/settings.json`, or `settings.json` in `CLAUDE_CONFIG_DIR` when that is set. Read it first. Create it only if it does not exist.
+     - Add these two entries to `permissions.allow`, and nothing else: `Read(~/.config/model-budget/progress/**)` and `Edit(~/.config/model-budget/progress/**)`. The Edit rule also covers writing new files there. If `MODEL_BUDGET_DIR` is set, use its `progress/**` path instead, as an absolute path that starts with `//`.
+     - Keep every other key and entry as it is. Never touch `deny`, `ask`, `hooks` or any other setting. If an entry is already there, add nothing.
+   - Early compaction yes: edit the project's `.claude/settings.local.json` with the Edit tool. Read it first and keep everything in it. Add `"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "75"` under `env`. Never put it in `~/.claude/settings.json` or any user-level file: there it would change every project and every subagent. If the user later wants it gone, remove that one entry.
 
 4. Run `budget refresh --force` to prove the usage check works. Show the line it prints.
-   - If it failed, show the reason. A common one is "could not find the claude command". The fix is to set `MODEL_BUDGET_CLAUDE` to the full path from `which claude`, in their shell profile or in the `env` section of `~/.claude/settings.json`, then restart Claude Code.
+   - If it failed, show the reason. A common one is "could not find the claude command". The fix is to set `MODEL_BUDGET_CLAUDE` to the full path from `which claude` (`where claude` on Windows), in their shell profile or in the `env` section of `~/.claude/settings.json`, then restart Claude Code.
 
-5. End with one line: the settings are saved in `~/.config/model-budget/config.json`, which they can also edit by hand, and the line will appear on every prompt.
+5. End with one line: the settings are saved in `~/.config/model-budget/config.json`, which they can also edit by hand, and the line will appear on every prompt. If something looks wrong later, `/model-budget:budget-doctor` checks the plugin.
