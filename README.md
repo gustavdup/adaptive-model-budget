@@ -193,7 +193,7 @@ The checkpoint folder:
 
 - **Outside a git repo:** `~/.config/model-budget/progress/<folder name>-<short hash>/`. Folders untouched for 30 days are removed.
 
-Claude Code refuses file writes by a subagent that are not pre-approved. When an agent reports that its checkpoint write was refused, Claude writes the progress lines for it. For folders outside a repo, `/model-budget:budget-setup` can add one narrow allow rule to your Claude Code user settings, on your yes: `Read` and `Edit` on `~/.config/model-budget/progress/**`, and nothing else.
+Claude Code may refuse file writes by a subagent that are not pre-approved, for example in headless runs. When an agent reports that its checkpoint write was refused, Claude writes the progress lines for it. For folders outside a repo, `/model-budget:budget-setup` can add one narrow allow rule to your Claude Code user settings, on your yes: `Read` and `Edit` on `~/.config/model-budget/progress/**`, and nothing else.
 
 ## Pause near the 5-hour limit
 
@@ -227,8 +227,8 @@ Claude then starts a fresh agent for each unfinished checkpoint, with a resume b
 Long sessions get compacted, and details get lost. Session records keep the important ones in files:
 
 - Turn them on with `config set records=on`, then register a project with `records init` (setup does both for you). That makes `.session/` at the project root with `RESUME.md`, `session-state.md` and `decisions.md`. Files that exist are never overwritten. In a git repo `.session/` goes into `.git/info/exclude`.
-- Only registered projects are read. A `RESUME.md` that is tracked by git (for example one a cloned repo ships) is never read back to Claude.
-- About 10 points before the context fills, the line says for example `Context 68%: update the session record now.` Claude then updates the files.
+- Only registered projects are read. Record files that are tracked by git (for example ones a cloned repo ships) are never read back to Claude.
+- About 10 points before Claude Code compacts, the line says for example `Context 68%: update the session record now.` Claude then updates the files.
 - Before a compaction, the plugin adds a line to `session-state.md` and tells Claude what the summary must keep. After it, the plugin gives Claude back a short part of the records, at most about 1,800 characters, and points to the full files.
 - **Early compaction.** Setup can add `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=75` to one project's `.claude/settings.local.json`, on your yes. Claude Code should then compact at about 75 % of the context instead of near the end. It is a Claude Code setting that the plugin cannot check, and it applies to that project only. The plugin never writes it to your user settings.
 
@@ -332,7 +332,7 @@ Some things live outside `~/.config/model-budget`, and uninstall keeps them. Rem
 - **The session heartbeat holds hashes and times only.** `sessions.json` keeps a short hash of each session, its project and its agents, plus times. Never a path, a raw id, a name or any text. It stays under 16 KB, and uninstall removes it.
 - **Transcripts are only read if you turn it on** (`transcripts=on`, off by default). Then the plugin reads only the time, token counts and model id of each reply in Claude Code's transcripts (`~/.claude/projects`, or under `CLAUDE_CONFIG_DIR`). It never keeps, prints or sends any message text. It reads them for three things:
   - Once a day, until there are 2 weeks of readings: the transcripts of the last 35 days, to learn your weekly rhythm. It keeps only the share of use in each 4-hour block of the week.
-  - When a subagent finishes: that agent's transcript, once, for its cost.
+  - After a subagent finishes: that agent's transcript, for its cost.
   - At each usage check: the last part of up to 12 transcripts changed in the last 30 minutes, including other sessions', for their spend rate per hour.
 - **The agent log holds events only.** With `transcripts=on`, `agents.log` and `costs.json` hold times, short hashes, role tags, model names, dollars, minutes and token counts. Never a task description, a prompt or a path. `costs.json` stays under 10 KB. `transcripts=off` deletes both.
 - **Session records read the session's own transcript.** With `records=on`, the hook reads token counts from the last 256 KB of the current session's transcript, to know how full the context is. It reads the `.session/` files only in projects you registered.
