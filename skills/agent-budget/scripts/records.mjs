@@ -442,6 +442,7 @@ const tailOf = (input) => (typeof input?.transcript_path === "string" && input.t
  * folders named like a project slug, never a link). records.json is left to its own writers.
  */
 export async function onRefresh(ctx) {
+  if (ctx?.cfg?.enabled === "off") return; // a forced refresh with the budget off prunes nothing
   const base = join(ctx.dir, "progress");
   const now = ctx.nowMs ?? Date.now();
   let names = [];

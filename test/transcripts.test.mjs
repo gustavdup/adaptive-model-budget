@@ -2,7 +2,7 @@
 // Moved from history.test.mjs; the line and file tests rewritten for the 1.4.0 fixes (item 11).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tempDir } from "./safe-env.mjs";
+import { safeEnv, tempDir } from "./safe-env.mjs";
 import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BLOCKS, WEEK_MS, blockIndex, sharesFromEvents } from "../skills/agent-budget/scripts/history.mjs";
@@ -272,7 +272,7 @@ test("the transcript scan runs only in the background, only when on, at most onc
     return { shares: workWeek(1 / 45).v };
   };
   let t = MON14;
-  const go = (scan) => refresh(dir, { force: true, now: () => t, fetch: fakeFetch(20, t), scan, scanner });
+  const go = (scan) => refresh(dir, { env: safeEnv(dir), force: true, now: () => t, fetch: fakeFetch(20, t), scan, scanner });
   await go(true);
   assert.equal(scans, 0, "off by default");
   writeAtomic(join(dir, "config.json"), { transcripts: "on" });
@@ -296,7 +296,7 @@ test("a scan that finds nothing still waits a day before the next one", async ()
   writeAtomic(join(dir, "config.json"), { transcripts: "on" });
   let scans = 0;
   let t = MON14;
-  const go = () => refresh(dir, { force: true, now: () => t, fetch: fakeFetch(20, t), scan: true, scanner: async () => (scans++, { shares: null }) });
+  const go = () => refresh(dir, { env: safeEnv(dir), force: true, now: () => t, fetch: fakeFetch(20, t), scan: true, scanner: async () => (scans++, { shares: null }) });
   await go();
   t += H;
   await go();
@@ -307,6 +307,6 @@ test("a scan that finds nothing still waits a day before the next one", async ()
 test("a scan that throws does not fail the refresh", async () => {
   const dir = tmp();
   writeAtomic(join(dir, "config.json"), { transcripts: "on" });
-  const r = await refresh(dir, { force: true, now: () => MON14, fetch: fakeFetch(20, MON14), scan: true, scanner: async () => { throw new Error("boom"); } });
+  const r = await refresh(dir, { env: safeEnv(dir), force: true, now: () => MON14, fetch: fakeFetch(20, MON14), scan: true, scanner: async () => { throw new Error("boom"); } });
   assert.equal(r.ok, true);
 });

@@ -329,7 +329,8 @@ const isOff = (dir) => loadConfig(dir).enabled === "off";
 
 /**
  * Fetch when needed (or forced). Returns { ran, ok, budget }. With the budget off, only a forced
- * check fetches (an explicit command): the hook's spawn and the job run without --force.
+ * check fetches. The CLI never forces a background run (`--quiet`: the hook's spawn and the job)
+ * while off, so only an explicit `refresh --force` or `doctor --check` checks then.
  */
 export async function refresh(dir, { force = false, now = () => Date.now(), fetch = fetchLimits, env = process.env, scan = false, scanner = scanTranscripts, modules = FEATURES } = {}) {
   const p = paths(dir);
@@ -812,7 +813,10 @@ export async function main(argv) {
     case "refresh": {
       only("--force", "--quiet");
       // --quiet is the background run (the hook's spawn and the job): only it may scan transcripts.
-      const r = await refresh(dir, { force: flag("--force"), scan: flag("--quiet") });
+      // Switched off, a background run never fetches, even the job's `refresh --force --quiet`. Only an
+      // interactive `refresh --force` checks while off.
+      const force = flag("--force") && !(flag("--quiet") && isOff(dir));
+      const r = await refresh(dir, { force, scan: flag("--quiet") });
       const stamp = new Date().toISOString();
       if (r.off) {
         // Switched off: a plain refresh does nothing. With --force it checks as usual, and the line is the off line.

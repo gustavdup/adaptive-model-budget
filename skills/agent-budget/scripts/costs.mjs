@@ -674,6 +674,7 @@ async function settleStops(lines, nowMs, { parse, usdOf, projects, flags = {} })
  */
 export async function onRefresh(ctx, opts = {}) {
   const dir = ctx.dir;
+  if (ctx.cfg?.enabled === "off") return; // a forced refresh with the budget off reads and writes nothing here
   if (!transcriptsOn(ctx)) {
     dropFiles(dir);
     return;

@@ -248,7 +248,7 @@ export const pauseLevel = (cfg) => Math.max(cfg?.limit_auto_pause_at ?? DEFAULT_
 
 export const CONFIG_HELP = [
   "Your own model-budget settings. Edit this file by hand, run /model-budget:budget-setup, or ask Claude to change them.",
-  "enabled: on or off. Off switches the whole model budget off: the line says so, Claude picks models as it normally would, and no usage checks run.",
+  "enabled: on or off. Off switches the whole model budget off: the line says so, Claude picks models as it normally would, and no usage checks run unless you force one (refresh --force).",
   "thresholds: percent used where each mode starts. Whole numbers from 1 to 99, steady < tight < out. Exhausted is always 100.",
   "roles: the model for each role in each mode. The Fable limit's mode picks plan, build, review and final_check, unless the weekly limit is tight or worse and further along: then the weekly mode picks them. The weekly mode always picks mechanical.",
   "Models: fable, opus, sonnet, haiku. final_check can also be none.",

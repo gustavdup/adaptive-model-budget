@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { safeEnv, tempDir } from "./safe-env.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OFF_LINE, buildBudget, fullConfig, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
@@ -96,12 +96,12 @@ test("refresh without force makes no fetch while off; with force it fetches and 
   let calls = 0;
   const t = Date.now();
   const fake = async () => (calls++, { ok: true, file: limitsAt(t, 0, { seven_day: winAt(t)(60, 6 * D) }) });
-  const r = await refresh(dir, { fetch: fake });
+  const r = await refresh(dir, { env: safeEnv(dir), fetch: fake });
   assert.deepEqual([r.ran, r.ok, r.off, calls], [false, true, true, 0]);
   assert.equal(r.budget.line, OFF_LINE);
   assert.equal(existsSync(join(dir, "limits.json")), false);
 
-  const f = await refresh(dir, { fetch: fake, force: true });
+  const f = await refresh(dir, { env: safeEnv(dir), fetch: fake, force: true });
   assert.deepEqual([f.ran, f.ok, calls], [true, true, 1]);
   assert.equal(f.budget.line, OFF_LINE);
   const stored = JSON.parse(readFileSync(join(dir, "limits.json"), "utf8"));
@@ -157,6 +157,36 @@ test("the CLI: off, then hook, check, agent-hook, show and refresh; on again res
   assert.equal(h2.status, 0);
   assert.notEqual(h2.stdout, `${OFF_LINE}\n`);
   assert.match(h2.stdout, /^Budget: no usage reading yet\. Fallback: /);
+});
+
+test("while off, the job's refresh --force --quiet does not check; an interactive refresh --force does", () => {
+  const dir = tmp();
+  switchOff(dir);
+  // No lock: a forced run would really try the (missing) claude and store the failed check.
+  const q = cli(dir, "refresh", "--force", "--quiet");
+  assert.deepEqual([q.status, q.stdout, q.stderr], [0, "", ""]);
+  assert.equal(existsSync(join(dir, "limits.json")), false, "the background run made no check");
+  const f = cli(dir, "refresh", "--force");
+  assert.equal(f.stdout, `${OFF_LINE}\n`);
+  assert.ok(existsSync(join(dir, "limits.json")), "the interactive forced check ran");
+});
+
+test("while off, a forced refresh runs no module's onRefresh work: no costs, no pause, no prune", async () => {
+  const dir = tmp();
+  writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ enabled: "off", transcripts: "on", limit_auto_pause: "on" })));
+  const old = join(dir, "progress", "proj-1234abcd");
+  mkdirSync(old, { recursive: true });
+  const long = new Date(Date.now() - 60 * D * MIN);
+  utimesSync(old, long, long);
+  writeFileSync(join(dir, "agents.log"), `${JSON.stringify({ e: "stop", t: Math.floor(Date.now() / 1000) - 3600, id: "a1", s: "x" })}\n`);
+  const before = readFileSync(join(dir, "agents.log"), "utf8");
+  const t = Date.now();
+  const r = await refresh(dir, { env: safeEnv(dir), force: true, fetch: async () => ({ ok: true, file: limitsAt(t, 0, { five_hour: winAt(t)(97, 2 * H) }) }) });
+  assert.equal(r.ran, true);
+  assert.equal(existsSync(join(dir, "costs.json")), false, "no costs.json");
+  assert.equal(existsSync(join(dir, "pause.json")), false, "no pause.json");
+  assert.ok(existsSync(old), "the old checkpoint folder is kept");
+  assert.equal(readFileSync(join(dir, "agents.log"), "utf8"), before, "agents.log untouched");
 });
 
 test("with the budget off, every hook command exits 0, stamps no session and prints only the off line for hook", () => {

@@ -378,6 +378,7 @@ export function gateRun(dir, input, { nowMs = Date.now(), cwd = null, spawnRefre
 /** Handler, under refresh.lock: update pause.json from the new reading. Failed checks change nothing. */
 export async function onRefresh(ctx) {
   if (!ctx?.ok) return;
+  if (ctx.cfg?.enabled === "off") return; // a forced refresh with the budget off reads and writes nothing here
   const path = files(ctx.dir).pause;
   const cur = readPause(ctx.dir);
   const next = pauseWindows(cur, ctx.limits, ctx.cfg, ctx.prev);

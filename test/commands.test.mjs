@@ -230,7 +230,7 @@ test("refresh calls each module's onRefresh under the lock, with prev and ok", a
   let locked = null;
   const spy = { async onRefresh() { locked = existsSync(join(dir, "refresh.lock")); } };
   const fetch = async () => ({ ok: true, file: { version: 1, fetched_at: iso(NOW), five_hour: { used: 35, resets_at: iso(NOW + 100 * 60_000) }, seven_day: null, fable: null, last_error: null } });
-  const r = await refresh(dir, { force: true, now: () => NOW, fetch, modules: [fake(log, { throws: true }), spy, fake(log)] });
+  const r = await refresh(dir, { env: safeEnv(dir), force: true, now: () => NOW, fetch, modules: [fake(log, { throws: true }), spy, fake(log)] });
   assert.equal(r.ok, true);
   assert.equal(locked, true);
   assert.deepEqual(log, [["onRefresh", `${CTX_KEYS},ok,prev`.split(",").sort().join(","), true, 30], ["onRefresh", `${CTX_KEYS},ok,prev`.split(",").sort().join(","), true, 30]]);
