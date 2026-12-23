@@ -7,7 +7,8 @@ const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} != ${b}`);
 
 test("PRICES_AS_OF is a real date, not in the future of the table's own checks", () => {
   assert.match(PRICES_AS_OF, /^\d{4}-\d{2}-\d{2}$/);
-  assert.ok(Number.isFinite(Date.parse(`${PRICES_AS_OF}T00:00:00Z`)));
+  const t = Date.parse(`${PRICES_AS_OF}T00:00:00Z`);
+  assert.ok(Number.isFinite(t) && t <= Date.now());
 });
 
 test("every key is normalised and every number is zero or more", () => {

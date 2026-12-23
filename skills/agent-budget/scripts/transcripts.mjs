@@ -1,10 +1,10 @@
 // model-budget: the optional transcript scan. Off unless the user turns it on (transcripts=on).
 //
 // Claude Code saves each session as a .jsonl transcript under <config>/projects. Each Claude reply
-// in it records its time and token counts. This scan keeps and uses only those two things, from the
-// last 5 weeks, and keeps only the share of API-equivalent cost in each 4-hour block of the week. It never keeps,
-// prints or sends any message text. It streams each file line by line, so this is the one place
-// that reads more than 16 KB.
+// in it records its time, model id and token counts. This scan keeps and uses only those, from the
+// last 5 weeks, weighs the tokens by their API-equivalent price, and stores only the share of that
+// cost in each 4-hour block of the week. It never keeps, prints or sends any message text. It streams
+// each file line by line, so this is the one place that reads more than 16 KB.
 
 import { createReadStream, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
