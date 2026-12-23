@@ -149,15 +149,17 @@ const emptyGrace = (window = null, refreshAt = null) => ({ v: 1, window, agents:
 
 /** Only a file named PAUSE in a checkpoint folder (`.session/agents/` or `progress/<slug>/`) is ours to remove. */
 const isPauseFile = (p) => typeof p === "string" && p.length <= MAX_PATH && isAbsolute(p) && basename(p) === "PAUSE" && ((basename(dirname(p)) === "agents" && basename(dirname(dirname(p))) === ".session") || basename(dirname(dirname(p))) === "progress");
-const isRoot = (p) => typeof p === "string" && p.length <= MAX_PATH && isAbsolute(p);
+/** `roots` and `resumed` hold short hashes of project roots, never paths (W3.3 m14): they are only compared. */
+const isRoot = (p) => typeof p === "string" && /^[0-9a-f]{8}$/.test(p);
 const uniq = (list, ok) => [...new Set(Array.isArray(list) ? list.filter(ok) : [])].slice(-MAX_LIST);
 
-/** The key for an agent in grace.json: its id when that is a plain short id, else a short hash of it. */
-const agentKey = (id) => (/^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : shortHash(id));
+/** The key for an agent in grace.json: always a short hash of its id, never the raw id (W3.3 m14). */
+const agentKey = (id) => shortHash(id);
 
 /**
  * The shape-checked grace.json content, or an empty one:
- * { v:1, window, agents: { <agent_id>: { first, n } }, pauseFiles, roots, resumed, refreshAt }.
+ * { v:1, window, agents: { <short hash of agent_id>: { first, n } }, pauseFiles (paths, the one stated
+ * exception: they are removed by path), roots and resumed (short hashes of project roots), refreshAt }.
  * `refreshAt` is the gate's last background refresh, so it starts at most one in 5 minutes.
  */
 export function parseGrace(raw) {
@@ -407,7 +409,10 @@ function mergeGrace(dir, d, input, cwd) {
   return pauseFile;
 }
 
-/** The project root for a folder, symlinks resolved, so the gate's and the hook's roots compare equal. */
+/**
+ * The short hash of the project root for a folder, symlinks resolved, so the gate's and the hook's
+ * roots compare equal. No path is stored for them.
+ */
 function rootOf(cwd) {
   if (typeof cwd !== "string" || !cwd) return null;
   let root;
@@ -417,10 +422,9 @@ function rootOf(cwd) {
     return null;
   }
   try {
-    return realpathSync(root);
-  } catch {
-    return root;
-  }
+    root = realpathSync(root);
+  } catch {}
+  return shortHash(root);
 }
 
 /**

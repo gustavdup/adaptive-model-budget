@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { holdDrops, parseLimits, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
-import { writeAtomic } from "../skills/agent-budget/scripts/files.mjs";
+import { shortHash, writeAtomic } from "../skills/agent-budget/scripts/files.mjs";
 import {
   GRACE_CALLS, GRACE_MS, MAX_AGENTS, MAX_LIST, MAX_PATH, PAUSE_CHANNEL, clearPauseFiles, fitGrace, R1, R2, START_NOTE, agentStart, gateDecision, gateRun, onHook, onRefresh, parseGrace, parsePause, pauseCommand, pauseState,
   pauseWindows, showLines, wakeTime,
@@ -173,7 +173,7 @@ test("gateDecision: R1 first, then 6 grace calls, then R2", () => {
   // Another agent starts its own grace.
   assert.equal(gateDecision(state, g, { agent_id: "a2" }, NOW).first, true);
   // gateDecision is pure.
-  assert.deepEqual(g1.agents.a1, { first: NOW, n: 0 });
+  assert.deepEqual(g1.agents[shortHash("a1")], { first: NOW, n: 0 });
 });
 
 test("gateDecision: no deny unless every condition holds", () => {
@@ -192,12 +192,12 @@ test("parseGrace keeps only PAUSE files in a checkpoint folder", () => {
     window: RESET,
     agents: { a1: { first: NOW, n: 2 }, "bad key!": { first: NOW, n: 1 }, a2: { first: "x", n: 1 } },
     pauseFiles: ["/etc/passwd", "/x/.session/agents/PAUSE", "/c/progress/slug-1/PAUSE", "relative/.session/agents/PAUSE", "/x/other/PAUSE", "/x/.session/agents/PAUSE"],
-    roots: ["/x", "rel", 5],
+    roots: ["0123abcd", "/x", "rel", 5],
     resumed: [],
   });
   assert.deepEqual(Object.keys(g.agents), ["a1"]);
   assert.deepEqual(g.pauseFiles, ["/x/.session/agents/PAUSE", "/c/progress/slug-1/PAUSE"]);
-  assert.deepEqual(g.roots, ["/x"]);
+  assert.deepEqual(g.roots, ["0123abcd"], "short hashes only, never a path (W3.3 m14)");
   assert.deepEqual(parseGrace("nope").agents, {});
 });
 
@@ -214,11 +214,11 @@ test("gateRun denies with every condition true, writes PAUSE in the repo's check
   assert.match(readFileSync(pauseFile, "utf8"), /^Budget pause until \d\d:\d\d\./);
   assert.match(readFileSync(join(root, ".git", "info", "exclude"), "utf8"), /^\.session\/$/m);
   const g = readJ(join(dir, "grace.json"));
-  assert.deepEqual([g.window, g.pauseFiles, g.roots, Object.keys(g.agents)], [RESET, [pauseFile], [realpathSync(root)], ["a1"]]);
+  assert.deepEqual([g.window, g.pauseFiles, g.roots, Object.keys(g.agents)], [RESET, [pauseFile], [shortHash(realpathSync(root))], [shortHash("a1")]]);
   assert.ok(existsSync(join(dir, "seen.json")));
   // The grace calls are allowed and counted, then R2.
   for (let i = 1; i <= GRACE_CALLS; i++) assert.equal(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW + i }), "");
-  assert.equal(readJ(join(dir, "grace.json")).agents.a1.n, GRACE_CALLS);
+  assert.equal(readJ(join(dir, "grace.json")).agents[shortHash("a1")].n, GRACE_CALLS);
   assert.equal(JSON.parse(gateRun(dir, { agent_id: "a1", cwd }, { nowMs: NOW + 10 })).hookSpecificOutput.permissionDecisionReason, R2(96));
 });
 
@@ -322,7 +322,7 @@ test("onHook removes PAUSE files after the reset and gives the resume sentence o
   assert.ok(!existsSync(file));
   assert.equal(h.extra.pause.resumeDue, false, "another project gets no resume");
   const g = readJ(join(dir, "grace.json"));
-  assert.deepEqual([g.pauseFiles, g.agents, g.roots], [[], {}, [realpathSync(a.root)]]);
+  assert.deepEqual([g.pauseFiles, g.agents, g.roots], [[], {}, [shortHash(realpathSync(a.root))]]);
   h = onHook(ctxOf(dir, { limits: next, nowMs: after, cwd: a.cwd }));
   assert.equal(h.extra.pause.resumeDue, true);
   h.said({ nudge: false, resume: false });
