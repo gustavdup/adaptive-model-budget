@@ -85,6 +85,17 @@ test("agentCost: iterations at two models, a throwing parser line, and a missing
   assert.equal(await agentCost(null, parse, { usdOf }), null);
 });
 
+test("agentCost flags a default price (dp), and parseCosts keeps a good dp only", async () => {
+  const d = tempDir();
+  const f = join(d, "a.jsonl");
+  writeFileSync(f, `${usageLine("k1", "claude-opus-5-5", iso(T0), { input: 10 })}\n`);
+  assert.equal((await agentCost(f, parse, { usdOf })).dp, false);
+  writeFileSync(f, `${usageLine("k1", "claude-opus-5-5", iso(T0), { input: 10 })}\n${usageLine("k2", "claude-opus-9-9", iso(T0 + 1000), { input: 10 })}\n`);
+  assert.equal((await agentCost(f, parse, { usdOf })).dp, true);
+  assert.equal(parseCosts({ v: 1, dp: 1_800_000_000 }).dp, 1_800_000_000);
+  for (const bad of [-1, "1", 1e12, null]) assert.equal(parseCosts({ v: 1, dp: bad }).dp, 0);
+});
+
 test("agentCost streams a 5 MB transcript", async () => {
   const d = tempDir();
   const f = join(d, "big.jsonl");

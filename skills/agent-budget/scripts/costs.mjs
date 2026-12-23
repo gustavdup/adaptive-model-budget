@@ -17,7 +17,7 @@ import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSy
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { appendLine, readJson, renameRetry, shortHash, writeAtomic, READ_CAP } from "./files.mjs";
-import { usdOf as priceUsd } from "./prices.mjs";
+import { priceOf, usdOf as priceUsd } from "./prices.mjs";
 import { projectsDir, usageFromLine } from "./transcripts.mjs";
 import { buildBudget, sameReset } from "./core.mjs";
 
@@ -109,7 +109,7 @@ const MEMORY_KEYS = 64;
  * A streamed reply written several times with growing numbers counts once, at its highest numbers:
  * each repeat of a key adds only what passes the highest seen so far, per field (the newest 64 keys).
  * Only model ids, times and token counts are read.
- * Returns { model, usd, min, tok, t, minAfter } or null when unreadable. `t` is the last usage time
+ * Returns { model, usd, min, tok, t, minAfter, dp } or null when unreadable. `t` is the last usage time
  * (ms) or null. `minAfter` is the minutes from the first line after `after` (ms) to the last usage: the
  * active time of a continued agent. `usdOf` is injectable for tests; it defaults to the price table.
  */
@@ -190,7 +190,9 @@ export async function agentCost(path, parse, { usdOf = priceUsd, after = null } 
     if (u > topUsd) [top, topUsd] = [model, u];
   }
   const span = (from) => (from !== null && last !== null && last > from ? round((last - from) / 60_000, 1) : 0);
-  return { model: modelFamily(top), usd: round(usd, 4), min: span(first), tok, t: last, minAfter: span(firstAfter) };
+  // dp: some model id had no row in the price table, so a family or default price was used.
+  const dp = [...perModel.keys()].some((m) => priceOf(m).defaulted);
+  return { model: modelFamily(top), usd: round(usd, 4), min: span(first), tok, t: last, minAfter: span(firstAfter), dp };
 }
 
 /** Cost from a PostToolUse tool_response (route 1). Covers the final request only (T2). null when it has none. */
@@ -210,7 +212,7 @@ export function costFromResponse(resp, { usdOf = priceUsd } = {}) {
 
 // ---------- costs.json ----------
 
-const emptyCosts = () => ({ v: 1, kinds: {}, any: [], cal: [], wk: { p5: 0, pw: 0 }, wl: [], rd: [], ag: [], cu: 0, updated: null });
+const emptyCosts = () => ({ v: 1, kinds: {}, any: [], cal: [], wk: { p5: 0, pw: 0 }, wl: [], rd: [], ag: [], cu: 0, dp: 0, updated: null });
 /** The weekly sums over the kept span gains: wl holds [5h points, weekly points] per sample with both. */
 const sumsOf = (wl) => ({ p5: round(wl.reduce((a, x) => a + x[0], 0), 2), pw: round(wl.reduce((a, x) => a + x[1], 0), 2) });
 /** Stored samples are bounded (dollars under 1000, minutes under a day), so costs.json stays under 10 KB (tested). */
@@ -241,6 +243,8 @@ export function parseCosts(raw) {
   // ag: [end t, minutes, usd].
   if (Array.isArray(raw.ag)) out.ag = raw.ag.filter((r) => Array.isArray(r) && r.length === 3 && r.every((n) => isNum(n) && n >= 0) && r[1] <= MAX_MIN && r[2] <= MAX_USD).slice(-MAX_AG);
   if (isNum(raw.cu) && raw.cu >= 0) out.cu = raw.cu;
+  // dp: epoch seconds of the last agent run priced with a default price (doctor reads it). 0: never.
+  if (isNum(raw.dp) && raw.dp > 0 && raw.dp < 1e11) out.dp = Math.round(raw.dp);
   if (typeof raw.updated === "string" && raw.updated.length <= 30) out.updated = raw.updated;
   return out;
 }
@@ -628,7 +632,7 @@ const parserOf = (opts) => opts?.parse ?? usageFromLine;
  * cost line; one already counted (a continued agent) adds only the increase since its "done" line. A
  * stop with no usage counts one try; after STOP_TRIES, or 6 hours, it is dropped. Returns new lines.
  */
-async function settleStops(lines, nowMs, { parse, usdOf, projects }) {
+async function settleStops(lines, nowMs, { parse, usdOf, projects, flags = {} }) {
   const now = nowS(nowMs);
   const stops = new Map();
   const done = new Map();
@@ -653,6 +657,7 @@ async function settleStops(lines, nowMs, { parse, usdOf, projects }) {
       continue;
     }
     const end = c.t ? nowS(c.t) : st.t;
+    if (c.dp) flags.dp = true;
     const tok = c.tok - (d?.tok ?? 0);
     if (tok > 0) out.push({ t: end, e: "cost", id: st.id, model: c.model, usd: round(Math.max(0, c.usd - (d?.usd ?? 0)), 4), min: d ? c.minAfter : c.min, tok });
     done.set(st.id, { t: now, e: "done", id: st.id, ...(d?.role ? { role: d.role } : {}), usd: c.usd, tok: c.tok, end });
@@ -677,8 +682,9 @@ export async function onRefresh(ctx, opts = {}) {
   const tail = readLogTail(path) ?? { text: "", size: 0 };
   const nowMs = ctx.nowMs ?? Date.now();
   let lines = parseLog(tail.text);
+  const flags = {};
   if (lines.some((l) => l.e === "stop")) {
-    lines = await settleStops(lines, nowMs, { parse: parserOf(opts), usdOf: opts.usdOf ?? priceUsd, projects: opts.projects ?? projectsDir(ctx.env ?? process.env) });
+    lines = await settleStops(lines, nowMs, { parse: parserOf(opts), usdOf: opts.usdOf ?? priceUsd, projects: opts.projects ?? projectsDir(ctx.env ?? process.env), flags });
   }
   const { joined, keep, prompts } = joinAgentLog(lines, nowMs);
   let costs = addSamples(loadCosts(dir), joined);
@@ -687,6 +693,7 @@ export async function onRefresh(ctx, opts = {}) {
   const busy = typeof ctx.others?.busyIn === "function" ? ctx.others.busyIn : null;
   costs = calibrate(costs, reading, ctx.ok ? readingOf(ctx.prev) : null, [...runs, ...prompts.map((t) => ({ t, e: "prompt" }))], busy);
   costs.updated = new Date(nowMs).toISOString();
+  if (flags.dp) costs.dp = nowS(nowMs);
   if (existsSync(path) || keep.length) rewriteLog(path, keep, tail.size);
   writeAtomic(costsPath(dir), costs, { compact: true });
 }
