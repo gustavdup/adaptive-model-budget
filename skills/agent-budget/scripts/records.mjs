@@ -6,9 +6,12 @@
 // 256 KB, an exception to the 16 KB read cap). Nothing from it is kept but one number.
 
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { appendLine, excludePath, gitDirs, projectRoot, projectSlug, readJson, readTail, shortHash, writeAtomic } from "./files.mjs";
+
+/** records.json roots are cut, oldest first, to stay under this many characters (the read cap is 16 KB). */
+export const ROOTS_BUDGET = 12_000;
 import { usageFromLine } from "./transcripts.mjs";
 
 /** The transcript tail read for the context %. */
@@ -62,7 +65,7 @@ export function windowFor(model, env, input, sum) {
   const fromInput = posInt(input?.context_window?.context_window_size);
   if (fromInput) return fromInput;
   const m = typeof model === "string" ? model.toLowerCase() : "";
-  let w = /\[1m\]/.test(m) ? LARGE_WINDOW : (MODEL_WINDOWS[m.replace(/\[.*$/, "")] ?? DEFAULT_WINDOW);
+  let w = /\[1m\]/.test(m) ? LARGE_WINDOW : (Object.hasOwn(MODEL_WINDOWS, m.replace(/\[.*$/, "")) ? MODEL_WINDOWS[m.replace(/\[.*$/, "")] : DEFAULT_WINDOW);
   if (sum > w) w = Math.max(w, LARGE_WINDOW);
   return w;
 }
@@ -71,7 +74,8 @@ export function windowFor(model, env, input, sum) {
  * The context use from a transcript tail: the last main-chain line with usage, parsed with the
  * injected `parse` (`usageFromLine` in production), summed with `formula`. Sidechain lines are skipped.
  * A compaction boundary after the last usage means the size is not known yet: null. With several
- * entries in one line (iterations), the largest counts, so the nudge errs early.
+ * entries in one line (iterations), the largest counts, so the nudge errs early. Entries that sum to 0
+ * or whose model starts with "<" (synthetic error replies) are passed over.
  * Returns { used (whole %, at most 100), tokens, window, model } or null.
  */
 export function contextUse(transcriptTail, env, input, parse = usageFromLine, formula = defaultFormula) {
@@ -98,7 +102,9 @@ export function contextUse(transcriptTail, env, input, parse = usageFromLine, fo
       } catch {
         continue;
       }
-      if (Number.isFinite(sum) && sum >= 0 && (!best || sum > best.sum)) best = { sum, model: typeof e.model === "string" ? e.model : null };
+      // A zero line (a <synthetic> error reply) says nothing about the context: look further back.
+      if (typeof e.model === "string" && e.model.startsWith("<")) continue;
+      if (Number.isFinite(sum) && sum > 0 && (!best || sum > best.sum)) best = { sum, model: typeof e.model === "string" ? e.model : null };
     }
     if (!best) continue;
     const window = windowFor(best.model, env, input, best.sum);
@@ -108,16 +114,19 @@ export function contextUse(transcriptTail, env, input, parse = usageFromLine, fo
 }
 
 /**
- * The % at which Claude Code is likely to compact: `compactAt` (the user's real trigger point, stored
- * at an auto compaction) when it is plausible for this window, else CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,
- * else the window less the compaction buffer.
+ * The % at which Claude Code is likely to compact. `compactAt` (the trigger point stored at the last
+ * auto compaction, when plausible for this window) and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (per project)
+ * are both candidates, and the lower wins: `compactAt` is one number for every project, so it may come
+ * from a project without the override. With neither, the window less the compaction buffer.
  */
 export function compactPct(use, { compactAt = null, env = {} } = {}) {
   const w = use?.window;
   if (!posInt(w)) return null;
-  if (posInt(compactAt) && compactAt >= w / 2 && compactAt <= w) return (compactAt / w) * 100;
+  const known = [];
+  if (posInt(compactAt) && compactAt >= w / 2 && compactAt <= w) known.push((compactAt / w) * 100);
   const pct = numEnv(env?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE);
-  if (pct && pct >= 1 && pct <= 100) return pct;
+  if (pct && pct >= 1 && pct <= 100) known.push(pct);
+  if (known.length) return Math.min(...known);
   return ((w - Math.min(COMPACT_BUFFER, w / 4)) / w) * 100;
 }
 
@@ -149,7 +158,16 @@ export function parseRecords(raw) {
   const out = emptyRecords();
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.v !== 1) return out;
   if (Array.isArray(raw.roots)) {
-    for (const r of raw.roots) if (typeof r === "string" && r.length < 4096 && isAbsolute(r) && !out.roots.includes(r) && out.roots.length < MAX_ROOTS) out.roots.push(r);
+    for (const r of raw.roots) if (typeof r === "string" && r.length < 4096 && isAbsolute(r) && !out.roots.includes(r)) out.roots.push(r);
+    // Keep the newest (last) roots: at most MAX_ROOTS, and under ROOTS_BUDGET characters in all.
+    let size = 0;
+    let keep = 0;
+    for (let i = out.roots.length - 1; i >= 0 && keep < MAX_ROOTS; i--) {
+      size += JSON.stringify(out.roots[i]).length + 1;
+      if (size > ROOTS_BUDGET) break;
+      keep++;
+    }
+    out.roots = out.roots.slice(out.roots.length - keep);
   }
   out.compactAt = posInt(raw.compactAt);
   if (raw.sessions && typeof raw.sessions === "object" && !Array.isArray(raw.sessions)) {
@@ -168,11 +186,18 @@ export function parseRecords(raw) {
 
 const recordsPath = (dir) => join(dir, "records.json");
 const loadRecords = (dir) => parseRecords(readJson(recordsPath(dir)).value);
-/** Read, change and write records.json. A lost write costs at most one repeated nudge. */
+/**
+ * Read, change and write records.json. A lost write costs at most one repeated nudge. When the file is
+ * there but cannot be read (too big, not JSON, a sharing error), nothing is written, so the registered
+ * roots are never replaced by an empty list. Returns true when it wrote.
+ */
 function updateRecords(dir, change) {
-  const rec = loadRecords(dir);
+  const r = readJson(recordsPath(dir));
+  if (r.error) return false;
+  const rec = parseRecords(r.value);
   change(rec);
   writeAtomic(recordsPath(dir), parseRecords(rec), { compact: true });
+  return true;
 }
 
 const inside = (root, path) => {
@@ -180,7 +205,18 @@ const inside = (root, path) => {
   return rel === "" || (!!rel && !rel.startsWith("..") && !isAbsolute(rel));
 };
 
-/** The registered root for `cwd` (its project root, or a registered folder it is inside), or null. */
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+/**
+ * The registered root for `cwd`, or null: its project root when registered (compared as written and
+ * with links resolved), else the deepest registered folder it is inside.
+ */
 export function registeredRoot(rec, cwd) {
   if (typeof cwd !== "string" || !cwd) return null;
   let root;
@@ -189,24 +225,65 @@ export function registeredRoot(rec, cwd) {
   } catch {
     return null;
   }
-  if (rec.roots.includes(root)) return root;
+  const rootReal = real(root);
+  const exact = rec.roots.find((r) => r === root || r === rootReal || real(r) === rootReal);
+  if (exact) return exact;
   const abs = resolve(cwd);
-  return rec.roots.find((r) => inside(r, abs)) ?? null;
+  const absReal = real(abs);
+  let best = null;
+  for (const r of rec.roots) {
+    if ((inside(r, abs) || inside(real(r), absReal)) && (!best || r.length > best.length)) best = r;
+  }
+  return best;
 }
 
 // ---------- re-injection after a compaction ----------
 
+/** The git arguments that ask whether anything under `.session` (any case, the folder itself too) is tracked. */
+export const gitArgs = (root) => ["-C", root, "ls-files", "--", ":(icase).session"];
+
 /**
- * Ask git whether any record file is tracked: "tracked", "untracked", or null when git gives no
- * answer (missing, slow, not a repo, an error). Never throws.
+ * Ask git whether anything under `.session` is tracked, in any case of the name (a tracked link, a
+ * submodule or `.session/resume.md` all count): "tracked", "untracked", or null when git gives no
+ * answer (missing, slow, not a repo, an error). `run` is injectable for tests. Never throws.
  */
-export function gitTracked(root) {
+export function gitTracked(root, run = execFileSync) {
   try {
-    const out = execFileSync("git", ["-C", root, "ls-files", "--", ...RECORD_FILES.map((f) => `.session/${f}`)], { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-    return out.trim() ? "tracked" : "untracked";
+    const out = run("git", gitArgs(root), { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    return String(out ?? "").trim() ? "tracked" : "untracked";
   } catch {
     return null;
   }
+}
+
+/** True when `<root>/.session` is a real folder (not a link) and each record file there is missing or a regular file. */
+export function plainRecords(root) {
+  const folder = join(root, ".session");
+  try {
+    if (!lstatSync(folder).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  for (const f of RECORD_FILES) {
+    try {
+      if (!lstatSync(join(folder, f)).isFile()) return false;
+    } catch (e) {
+      if (e.code !== "ENOENT") return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Why the records of `root` may not be read back or written to, or null when they may: `.session` is
+ * not a plain folder of plain files, or (in a repo) git tracks something under it or gives no answer.
+ */
+export function recordsBlock(root, git = gitTracked) {
+  if (!plainRecords(root)) return ".session is not a plain folder of plain files";
+  if (!gitDirs(root)) return null;
+  const t = git(root);
+  if (t === "untracked") return null;
+  return t === "tracked" ? "git tracks files under .session" : "no answer from git";
 }
 
 /** The first `cap` bytes of a file as text (a cut last character is dropped), or null. */
@@ -255,8 +332,9 @@ const tailCut = (text, n) => {
 
 /**
  * The text session-start prints after a compaction, or "". Nothing with records off, for an
- * unregistered root, or for a repo whose record files git tracks or cannot answer about (a cloned repo
- * may ship its own `.session/`). A folder outside any repo needs no git check: it cannot be a clone.
+ * unregistered root, when `.session` is a link or holds links, or for a repo where git tracks anything
+ * under `.session` or cannot answer (a cloned repo may ship its own). A folder outside any repo needs
+ * no git check: it cannot be a clone.
  * RESUME.md first, then the last lines of session-state.md and decisions.md, under a header, with a
  * pointer to the full files. All of it at most `cap` characters (T7: longer output is cut).
  * opts: { cfg, records (parsed), git (root) => "tracked" | "untracked" | null, cap }.
@@ -264,7 +342,7 @@ const tailCut = (text, n) => {
 export function reinjectText(root, { cfg, records, git = gitTracked, cap = START_CAP } = {}) {
   if (cfg?.records !== "on" || typeof root !== "string" || !root) return "";
   if (!records?.roots?.includes(root)) return "";
-  if (gitDirs(root) && git(root) !== "untracked") return "";
+  if (recordsBlock(root, git)) return "";
   const folder = join(root, ".session");
   const resume = readHead(join(folder, "RESUME.md"), 8192);
   const state = readTail(join(folder, "session-state.md"), 2000);
@@ -273,21 +351,23 @@ export function reinjectText(root, { cfg, records, git = gitTracked, cap = START
   const footer = oneLine(`Full records: ${folder} (RESUME.md, session-state.md, decisions.md). Read RESUME.md before going on.`);
   let room = cap - HEADER.length - footer.length - 2;
   if (room < 200) return "";
-  const parts = [];
-  const add = (title, body, share) => {
-    if (!body?.trim()) return;
+  // The two tails are sized first (at most a quarter and a fifth of the room); RESUME.md gets the rest.
+  // Each cut adds a 4-character "..." line, which `n` leaves room for.
+  const piece = (title, body, share) => {
+    if (!body?.trim()) return "";
     const label = `## ${title}\n`;
-    const n = Math.max(0, Math.min(room - label.length - 2, Math.floor(share)));
-    if (n < 40) return;
+    const n = Math.min(room - label.length - 2, Math.floor(share)) - 4;
+    if (n < 40) return "";
     const text = clean(body).trim();
-    const piece = `${label}${title === "RESUME.md" ? headCut(text, n) : tailCut(text, n)}`;
-    parts.push(piece);
-    room -= piece.length + 2;
+    const out = `${label}${title === "RESUME.md" ? headCut(text, n) : tailCut(text, n)}`;
+    room -= out.length + 2;
+    return out;
   };
   const start = room;
-  add("RESUME.md", resume, start * 0.55);
-  add("session-state.md (latest)", state && lastLines(clean(state), 40), room * 0.55);
-  add("decisions.md (latest)", decisions && lastLines(clean(decisions), 30), room);
+  const statePart = piece("session-state.md (latest)", state && lastLines(clean(state), 40), start * 0.25);
+  const decisionsPart = piece("decisions.md (latest)", decisions && lastLines(clean(decisions), 30), start * 0.2);
+  const resumePart = piece("RESUME.md", resume, room);
+  const parts = [resumePart, statePart, decisionsPart].filter(Boolean);
   if (!parts.length) return "";
   const text = [HEADER, ...parts, footer].join("\n\n");
   return text.length <= cap ? text : `${text.slice(0, cap - 3)}...`;
@@ -296,10 +376,12 @@ export function reinjectText(root, { cfg, records, git = gitTracked, cap = START
 // ---------- checkpoints ----------
 
 /**
- * The number of `*-progress.md` files in a checkpoint folder with no `DONE` line. 0 for a missing or
- * unreadable folder. At most 500 files are looked at; each is read from its last 16 KB.
+ * The number of unfinished `*-progress.md` files in a checkpoint folder: regular files changed in the
+ * last 30 days whose last non-empty line does not start with `DONE` (a list or bold mark before it is
+ * allowed). 0 for a missing or unreadable folder. At most 500 files are looked at, each read from its
+ * last 16 KB.
  */
-export function progressCount(folder) {
+export function progressCount(folder, nowMs = Date.now()) {
   let names;
   try {
     names = readdirSync(folder);
@@ -310,13 +392,15 @@ export function progressCount(folder) {
   for (const name of names.filter((f) => f.endsWith("-progress.md")).slice(0, 500)) {
     const path = join(folder, name);
     try {
-      if (!lstatSync(path).isFile()) continue;
+      const st = lstatSync(path);
+      if (!st.isFile() || nowMs - st.mtimeMs > PRUNE_MS) continue;
     } catch {
       continue;
     }
     const text = readTail(path);
     if (text === null) continue;
-    if (!/^\s*DONE\b/m.test(text)) n++;
+    const last = text.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+    if (!/^[\s>*_-]*DONE\b/.test(last)) n++;
   }
   return n;
 }
@@ -330,12 +414,18 @@ export function checkpointFolder(cwd, dir) {
   return repo ? join(root, ".session", "agents") : join(dir, "progress", projectSlug(root));
 }
 
-/** The checkpoint sentence (item 4), or "" when there are none. */
-export function checkpointSentence(cwd, dir) {
+/**
+ * The checkpoint sentence (item 4), or "" when there are none. In a repo, only when some are found,
+ * git is asked once: when it tracks anything under `.session` (a repo that ships its own checkpoints),
+ * nothing is said. No answer from git still gives the sentence: it is only a suggestion.
+ */
+export function checkpointSentence(cwd, dir, { git = gitTracked, nowMs = Date.now() } = {}) {
   if (typeof cwd !== "string" || !cwd) return "";
+  const { root, repo } = projectRoot(cwd);
   const folder = checkpointFolder(cwd, dir);
-  const n = progressCount(folder);
+  const n = progressCount(folder, nowMs);
   if (!n) return "";
+  if (repo && git(root) === "tracked") return "";
   return oneLine(`${n} unfinished agent checkpoint${n === 1 ? "" : "s"} in ${folder}: if the user's task continues, resume ${n === 1 ? "it" : "them"} with the agent-budget skill, section "Resume paused work".`);
 }
 
@@ -435,16 +525,14 @@ export function recordsCommand(ctx) {
     const reg = registeredRoot(rec, ctx.cwd);
     const out = [`Records: ${on ? "on" : "off"}.`, reg ? `This folder is registered: ${reg}` : `This folder is not registered (records init registers ${root}).`];
     for (const f of RECORD_FILES) out.push(`  ${join(reg ? join(reg, ".session") : folder, f)}${existsSync(join(reg ? join(reg, ".session") : folder, f)) ? "" : " (missing)"}`);
+    if (reg) {
+      const why = recordsBlock(reg);
+      out.push(`Re-injection after a compaction: ${on && !why ? "on" : `off (${!on ? "records are off" : why})`}.`);
+    }
     out.push(`Registered roots: ${rec.roots.length}.`);
     return { out: out.join("\n"), code: 0 };
   }
   if (sub !== "init") return { out: "records takes init or status", code: 1 };
-  updateRecords(ctx.dir, (r) => {
-    if (!r.roots.includes(root)) {
-      r.roots.push(root);
-      if (r.roots.length > MAX_ROOTS) r.roots.splice(0, r.roots.length - MAX_ROOTS);
-    }
-  });
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const made = [];
   const kept = [];
@@ -458,6 +546,12 @@ export function recordsCommand(ctx) {
     }
   }
   const exclude = repo ? excludePath(root) : null;
+  // Registered last, so a failure above leaves nothing registered.
+  const wrote = updateRecords(ctx.dir, (r) => {
+    r.roots = r.roots.filter((x) => x !== root);
+    r.roots.push(root);
+  });
+  if (!wrote) return { out: `Could not read ${recordsPath(ctx.dir)}: ${root} is not registered. Fix or remove that file, then run records init again.`, code: 1 };
   const out = [`Registered ${root} for session records.`, `Folder: ${folder}`];
   if (made.length) out.push(`Created: ${made.join(", ")}.`);
   if (kept.length) out.push(`Kept as they were: ${kept.join(", ")}.`);
@@ -512,10 +606,10 @@ const hhmmZ = (ms) => new Date(ms).toISOString().slice(11, 16) + "Z";
 
 /**
  * pre-compact, records on and a registered root only: append `- HH:MMZ compaction (<trigger>)` to
- * session-state.md (when `.session/` is there), store the token count as `compactAt` for an auto
+ * session-state.md (when `.session/` is a plain folder of plain files git does not track), store the token count as `compactAt` for an auto
  * compaction, and print the summary instructions. Never throws.
  */
-export function preCompact(ctx, { parse = usageFromLine } = {}) {
+export function preCompact(ctx, { parse = usageFromLine, git = gitTracked } = {}) {
   try {
     if (ctx.cfg?.records !== "on") return { out: "", code: 0 };
     const input = ctx.input ?? {};
@@ -525,7 +619,8 @@ export function preCompact(ctx, { parse = usageFromLine } = {}) {
     const folder = join(root, ".session");
     const trigger = input.trigger === "auto" || input.trigger === "manual" ? input.trigger : "unknown";
     try {
-      if (statSync(folder).isDirectory()) appendLine(join(folder, "session-state.md"), `- ${hhmmZ(ctx.nowMs ?? Date.now())} compaction (${trigger})`);
+      // Only into a plain folder of plain files that git does not track (never through a link).
+      if (!recordsBlock(root, git)) appendLine(join(folder, "session-state.md"), `- ${hhmmZ(ctx.nowMs ?? Date.now())} compaction (${trigger})`);
     } catch {}
     if (trigger === "auto") {
       try {

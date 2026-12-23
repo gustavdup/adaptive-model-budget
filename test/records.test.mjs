@@ -345,13 +345,13 @@ test("preCompact: one line appended, the summary instructions printed, compactAt
   const dir = configDir([root]);
   const t = join(tmp(), "s.jsonl");
   writeFileSync(t, `${line(use(150_000))}\n`);
-  const r = R.preCompact({ dir, cfg: ON, cwd: root, nowMs: NOW, env: {}, input: { trigger: "manual", transcript_path: t } });
+  const r = R.preCompact({ dir, cfg: ON, cwd: root, nowMs: NOW, env: {}, input: { trigger: "manual", transcript_path: t } }, { git: untracked });
   assert.equal(r.code, 0);
   assert.match(r.out, /^For the summary, keep: the running agents and their progress files; open pull requests; the user's last unanswered question, word for word; the current step and the next one; the rules the user gave for this work; and that the session records are in /);
   assert.ok(r.out.includes(folder));
   assert.equal(readFileSync(join(folder, "session-state.md"), "utf8"), "# Session state\n- 10:15Z compaction (manual)\n");
   assert.equal(readRec(dir).compactAt, null, "manual: no compactAt");
-  R.preCompact({ dir, cfg: ON, cwd: root, nowMs: NOW, env: {}, input: { trigger: "evil\ninjected", transcript_path: t } });
+  R.preCompact({ dir, cfg: ON, cwd: root, nowMs: NOW, env: {}, input: { trigger: "evil\ninjected", transcript_path: t } }, { git: untracked });
   assert.match(readFileSync(join(folder, "session-state.md"), "utf8"), /compaction \(unknown\)\n$/);
 });
 
@@ -484,5 +484,157 @@ test("CLI: records init and status, and session-start with a checkpoint, in temp
   const p = cli(dir, ["pre-compact"], { cwd: root, input: JSON.stringify({ trigger: "auto", session_id: "s", cwd: root, transcript_path: join(root, "none.jsonl") }) });
   assert.equal(p.status, 0);
   assert.match(p.stdout, /^For the summary, keep:/);
-  assert.match(readFileSync(join(root, ".session", "session-state.md"), "utf8"), /compaction \(auto\)\n$/);
+  // git is missing under safeEnv, so in a repo nothing is appended (it fails closed).
+  assert.doesNotMatch(readFileSync(join(root, ".session", "session-state.md"), "utf8"), /compaction/);
+});
+
+// ---------- review round (R1.7) ----------
+
+const winSkip = { skip: process.platform === "win32" ? "symlinks need extra rights on Windows" : false };
+
+test("R1.7-1: a linked .session or linked record file is never read or appended to", winSkip, async () => {
+  const { symlinkSync } = await import("node:fs");
+  // .session is a link to another folder
+  const root = project();
+  const notes = join(root, "notes");
+  mkdirSync(notes);
+  writeFileSync(join(notes, "RESUME.md"), "SHIPPED\n");
+  writeFileSync(join(notes, "session-state.md"), "shipped state\n");
+  symlinkSync(notes, join(root, ".session"));
+  const dir = configDir([root]);
+  const rec = R.parseRecords({ v: 1, roots: [root] });
+  assert.equal(R.reinjectText(root, { cfg: ON, records: rec, git: untracked }), "");
+  R.preCompact({ dir, cfg: ON, cwd: root, nowMs: NOW, input: { trigger: "manual" } }, { git: untracked });
+  assert.equal(readFileSync(join(notes, "session-state.md"), "utf8"), "shipped state\n");
+  // a record file is a link to a file elsewhere
+  const root2 = project({ repo: false });
+  const target = join(tmp(), "target.txt");
+  writeFileSync(target, "target\n");
+  withRecords(root2, { state: null });
+  symlinkSync(target, join(root2, ".session", "session-state.md"));
+  const dir2 = configDir([root2]);
+  assert.equal(R.reinjectText(root2, { cfg: ON, records: R.parseRecords({ v: 1, roots: [root2] }), git: untracked }), "");
+  R.preCompact({ dir: dir2, cfg: ON, cwd: root2, nowMs: NOW, input: { trigger: "manual" } });
+  assert.equal(readFileSync(target, "utf8"), "target\n");
+  assert.match(R.recordsCommand({ dir: dir2, cfg: ON, cwd: root2, args: ["status"] }).out, /Re-injection after a compaction: off \(\.session is not a plain folder of plain files\)\./);
+});
+
+test("R1.7-1 and 9: git is asked about the whole .session folder in any case, and its answers are read", () => {
+  assert.deepEqual(R.gitArgs("/r"), ["-C", "/r", "ls-files", "--", ":(icase).session"]);
+  const calls = [];
+  const run = (out) => (cmd, args, opts) => (calls.push([cmd, args, opts.timeout]), out);
+  assert.equal(R.gitTracked("/r", run(".session/resume.md\n")), "tracked");
+  assert.equal(R.gitTracked("/r", run(".session\n")), "tracked", "a tracked link or submodule");
+  assert.equal(R.gitTracked("/r", run("")), "untracked");
+  assert.equal(R.gitTracked("/r", () => {
+    throw new Error("not a repo");
+  }), null);
+  assert.deepEqual(calls[0], ["git", ["-C", "/r", "ls-files", "--", ":(icase).session"], 1000]);
+  // tracked or no answer: nothing read back, nothing appended, and status says why
+  const root = project();
+  withRecords(root, { state: "" });
+  const dir = configDir([root]);
+  const rec = R.parseRecords({ v: 1, roots: [root] });
+  for (const git of [() => "tracked", () => null]) {
+    assert.equal(R.reinjectText(root, { cfg: ON, records: rec, git }), "");
+    R.preCompact({ dir, cfg: ON, cwd: root, nowMs: NOW, input: { trigger: "manual" } }, { git });
+  }
+  assert.equal(readFileSync(join(root, ".session", "session-state.md"), "utf8"), "");
+  assert.match(R.recordsCommand({ dir, cfg: ON, cwd: root, args: ["status"] }).out, /Re-injection after a compaction: off \(no answer from git\)\./, "a fake .git folder: git cannot answer");
+  assert.match(R.recordsCommand({ dir, cfg: OFF, cwd: root, args: ["status"] }).out, /Re-injection after a compaction: off \(records are off\)\./);
+  const plain = project({ repo: false });
+  withRecords(plain);
+  assert.match(R.recordsCommand({ dir: configDir([plain]), cfg: ON, cwd: plain, args: ["status"] }).out, /Re-injection after a compaction: on\./);
+});
+
+test("R1.7-2: compactAt and the override: the lower wins", () => {
+  const u = (used) => ({ used, window: 200_000 });
+  const opts = { compactAt: 167_000, env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "75" } };
+  assert.equal(R.compactPct(u(0), opts), 75);
+  assert.equal(R.nudgeDue(u(70), null, NOW, opts), true);
+  assert.equal(R.compactPct(u(0), { compactAt: 140_000, env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "90" } }), 70);
+});
+
+test("R1.7-3: DONE counts only on the last non-empty line, with a list or bold mark allowed", () => {
+  const f = tmp();
+  const cases = { "a-progress.md": "- step 1\n- DONE abc\n", "b-progress.md": "**DONE** abc\n\n", "c-progress.md": "DONE: step 1 built\nnext: step 2\n", "d-progress.md": "> DONE\n", "e-progress.md": "- DONEish\n" };
+  for (const [k, v] of Object.entries(cases)) writeFileSync(join(f, k), v);
+  assert.equal(R.progressCount(f), 2, "c and e are unfinished");
+});
+
+test("R1.7-4: a zero or synthetic last line is passed over", () => {
+  const zero = [{ model: "claude-test-1", input: 0, output: 0, cache_read: 0, cache_5m: 0, cache_1h: 0 }];
+  const synthetic = [{ model: "<synthetic>", input: 5, output: 5, cache_read: 0, cache_5m: 0, cache_1h: 0 }];
+  assert.equal(R.contextUse([line(use(190_000)), line(zero), line(synthetic)].join("\n"), {}, null, fakeParse).tokens, 190_000);
+});
+
+test("R1.7-5: an unreadable records.json is never overwritten, and roots stay under the read cap", () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "records.json"), "{ not json");
+  const root = project();
+  const r = R.recordsCommand({ dir, cfg: ON, cwd: root, args: ["init"] });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /is not registered/);
+  assert.equal(readFileSync(join(dir, "records.json"), "utf8"), "{ not json");
+  const long = Array.from({ length: 50 }, (_, i) => `/${String(i).padStart(2, "0")}${"x".repeat(1000)}`);
+  const p = R.parseRecords({ v: 1, roots: long });
+  assert.ok(JSON.stringify(p).length < 16 * 1024);
+  assert.equal(p.roots.at(-1), long.at(-1), "the newest root is kept");
+  assert.ok(p.roots.length < 50);
+});
+
+test("R1.7-6: the deepest registered folder wins, and links resolve", async () => {
+  const top = project({ repo: false });
+  mkdirSync(join(top, "sub", "x"), { recursive: true });
+  const rec = R.parseRecords({ v: 1, roots: [top, join(top, "sub")] });
+  assert.equal(R.registeredRoot(rec, join(top, "sub", "x")), join(top, "sub"));
+  assert.equal(R.registeredRoot(R.parseRecords({ v: 1, roots: [join(top, "sub"), top] }), join(top, "sub", "x")), join(top, "sub"));
+  if (process.platform !== "win32") {
+    const { symlinkSync } = await import("node:fs");
+    const link = join(tmp(), "link");
+    symlinkSync(top, link);
+    assert.equal(R.registeredRoot(R.parseRecords({ v: 1, roots: [link] }), join(top, "sub")), link);
+  }
+});
+
+test("R1.7-7: the footer is never cut, and RESUME.md gets the room the tails leave", () => {
+  const root = project({ repo: false });
+  withRecords(root, { resume: `${"r".repeat(5000)}\n`, state: `${"s".repeat(5000)}\n`, decisions: `${"d".repeat(5000)}\n` });
+  const rec = R.parseRecords({ v: 1, roots: [root] });
+  const t = R.reinjectText(root, { cfg: ON, records: rec });
+  assert.ok(t.length <= R.START_CAP && t.endsWith("Read RESUME.md before going on."), t.slice(-40));
+  withRecords(root, { resume: `${"r".repeat(5000)}\n`, state: "- one\n", decisions: "- two\n" });
+  const t2 = R.reinjectText(root, { cfg: ON, records: rec });
+  assert.ok((t2.match(/r/g) ?? []).length > 1200, "RESUME.md takes the spare room");
+  assert.ok(t2.length <= R.START_CAP && t2.endsWith("Read RESUME.md before going on."));
+});
+
+test("R1.7-8: old progress files are ignored, and a repo that tracks .session gives no checkpoint sentence", () => {
+  const dir = tmp();
+  const root = project();
+  const f = join(root, ".session", "agents");
+  mkdirSync(f, { recursive: true });
+  writeFileSync(join(f, "old-progress.md"), "next: x\n");
+  const past = (Date.now() - 31 * 86_400_000) / 1000;
+  utimesSync(join(f, "old-progress.md"), past, past);
+  assert.equal(R.checkpointSentence(root, dir, { git: untracked }), "");
+  writeFileSync(join(f, "new-progress.md"), "next: x\n");
+  assert.match(R.checkpointSentence(root, dir, { git: untracked }), /^1 unfinished agent checkpoint in /);
+  assert.equal(R.checkpointSentence(root, dir, { git: () => "tracked" }), "");
+  assert.match(R.checkpointSentence(root, dir, { git: () => null }), /^1 unfinished/, "no answer from git: still said");
+  let asked = 0;
+  assert.equal(R.checkpointSentence(project(), dir, { git: () => (asked++, "untracked") }), "");
+  assert.equal(asked, 0, "no checkpoints: git is not asked");
+});
+
+test("R1.7-10: records init that fails leaves nothing registered", () => {
+  const root = project({ repo: false });
+  writeFileSync(join(root, ".session"), "a file, not a folder\n");
+  const dir = tmp();
+  assert.throws(() => R.recordsCommand({ dir, cfg: ON, cwd: root, args: ["init"] }));
+  assert.equal(existsSync(join(dir, "records.json")), false);
+});
+
+test("R1.7-11: model names never reach the prototype", () => {
+  for (const m of ["__proto__", "constructor", "toString"]) assert.equal(R.windowFor(m, {}, null, 10), 200_000);
 });
