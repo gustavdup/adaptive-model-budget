@@ -42,6 +42,7 @@ On by default: the `Parallel agents` sentence, the pause question near the 5-hou
 ### Known costs
 
 - After a plan upgrade, older weeks are not rescaled. For a few weeks, days may read as quiet (most of all when the upgrade also moved the weekly reset), and "enough left" seldom shows, because your biggest 4-hour block on record still comes from the old plan. Both are on the safe side.
+- A paused agent's `PAUSE` file is written through a temp file in its checkpoint folder. If the gate is killed at that moment, a `PAUSE.<number>.tmp` file can stay there. It is harmless; delete it by hand.
 - If 1.3.0 rescaled your history wrongly (after a wipe or an odd answer), the scaled-down weeks stay until they age out, up to 6 weeks. To start a clean record, delete `~/.config/model-budget/history.json`.
 
 ## Earlier versions

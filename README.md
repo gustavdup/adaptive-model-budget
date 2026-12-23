@@ -339,7 +339,7 @@ Some things live outside `~/.config/model-budget`, and uninstall keeps them. Rem
 - **No telemetry.** Nothing is sent anywhere else. The plugin never reads, prints or stores a token.
 - **Only the three limit figures are kept,** in `~/.config/model-budget/limits.json`, plus the weekly % per 4-hour block in `history.json`. The folder is mode 0700 and the files are 0600 (on Windows these modes mean little).
 - **The session heartbeat holds hashes and times only.** `sessions.json` keeps a short hash of each session, its project and its agents, plus times. Never a path, a raw id, a name or any text. It stays under 16 KB, and uninstall removes it.
-- **Three files hold folder paths.** `records.json` (the projects you registered), `grace.json` (the projects and `PAUSE` files of paused agents) and `seen.json` (the scripts folder). They never leave your machine, and uninstall removes them.
+- **Three files hold folder paths.** `records.json` (the projects you registered), `grace.json` (the `PAUSE` files of paused agents; their agents and projects only as short hashes) and `seen.json` (the scripts folder). They never leave your machine, and uninstall removes them.
 - **Transcripts are only read if you turn it on** (`transcripts=on`, off by default). Then the plugin reads only the time, token counts and model id of each reply in Claude Code's transcripts (`~/.claude/projects`, or under `CLAUDE_CONFIG_DIR`). It never keeps, prints or sends any message text. It reads them for three things:
   - Once a day, until there are 2 weeks of readings: the transcripts of the last 35 days, to learn your weekly rhythm. It keeps only the share of use in each 4-hour block of the week.
   - After a subagent finishes: that agent's transcript, for its cost.
