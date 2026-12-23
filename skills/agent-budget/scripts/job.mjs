@@ -138,10 +138,12 @@ function takeCopyLock(bin) {
  * - All temp files are written first, then renamed one after another, so a failure midway leaves
  *   the old copy whole, and the gap where old and new files sit side by side is as short as it can be.
  * - VERSION goes last, so a copy cut short is tried again.
+ * - Renames retry only on Windows, where a scanner can hold a file for a moment (elsewhere EPERM and
+ *   EACCES do not clear, so a retry would only slow the hook). `rename` and `tries` are for tests.
  * The scripts are bigger than 16 KB: this is the second exception to the read cap, for our own files.
  * Returns bin, or null when another copy was running.
  */
-export function copyScripts(dir, sourceDir, { rename = renameSync } = {}) {
+export function copyScripts(dir, sourceDir, { rename = renameSync, tries = process.platform === "win32" ? 5 : 1 } = {}) {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true, mode: 0o700 });
   const release = takeCopyLock(bin);
@@ -157,10 +159,15 @@ export function copyScripts(dir, sourceDir, { rename = renameSync } = {}) {
     writeFileSync(vtmp, `${VERSION}\n`, { mode: 0o600 });
     tmps.push([vtmp, join(bin, "VERSION")]);
     // renameRetry: Windows can hold a file open for a moment (a virus scanner, a running job).
-    for (const [from, to] of tmps) renameRetry(from, to, { rename });
+    for (const [from, to] of tmps) renameRetry(from, to, { rename, tries });
     return bin;
   } finally {
-    for (const [from] of tmps) rmSync(from, { force: true });
+    // A temp file Windows still holds must not hide the real error or keep the lock.
+    for (const [from] of tmps) {
+      try {
+        rmSync(from, { force: true, maxRetries: 3 });
+      } catch {}
+    }
     release();
   }
 }

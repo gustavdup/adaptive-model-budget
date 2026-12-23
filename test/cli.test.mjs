@@ -112,7 +112,7 @@ test("askClaude talks get_usage to a fake claude and drops everything else", asy
   setInterval(() => {}, 1000);
 });
 `);
-  const rl = await askClaude({ cmd: process.execPath, prefix: [fake] }, { timeoutMs: 5000 });
+  const rl = await askClaude({ cmd: process.execPath, prefix: [fake] }, { timeoutMs: 5000, dir: join(dir, "cfg") });
   assert.equal(rl.five_hour.utilization, 42);
 });
 
@@ -120,8 +120,8 @@ test("askClaude times out and reports a missing binary", async () => {
   const dir = tmp();
   const slow = join(dir, "claude.js");
   writeFileSync(slow, "setTimeout(() => {}, 10_000);\n");
-  await assert.rejects(askClaude({ cmd: process.execPath, prefix: [slow] }, { timeoutMs: 300 }), /did not answer within/);
-  await assert.rejects(askClaude(join(dir, "missing"), { timeoutMs: 300 }), /could not find the claude command at/);
+  await assert.rejects(askClaude({ cmd: process.execPath, prefix: [slow] }, { timeoutMs: 300, dir: join(dir, "cfg") }), /did not answer within/);
+  await assert.rejects(askClaude(join(dir, "missing"), { timeoutMs: 300, dir: join(dir, "cfg") }), /could not find the claude command at/);
 });
 
 test("child env drops API key and nested-session variables and turns telemetry off", () => {
