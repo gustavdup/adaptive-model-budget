@@ -432,6 +432,10 @@ test("1.4.0: every line with the new sentences stays within the cap and keeps wh
     configs.push(resolveConfig({ colour: "blue", thresholds: { tight: 200 }, roles, records: "on", fanout: 12, limit_auto_pause }));
     configs.push(resolveConfig({ colour: "blue", thresholds: { tight: 200 }, roles, records: "on", fanout: 12, limit_auto_pause, when_out: "wait", delegate: "always" }));
   }
+  // The longest role text: every role sonnet medium, a final check in every mode (review finding R1.1-2).
+  const row = (v) => ({ plan: v, build: v, review: v, final_check: v, mechanical: v });
+  const all = (v) => Object.fromEntries(["open", "steady", "tight", "out", "exhausted"].map((m) => [m, row(v)]));
+  configs.push(resolveConfig({ colour: "blue", thresholds: { tight: 200 }, roles: all("sonnet"), effort: all("medium"), records: "on", fanout: 12 }));
   const rich = { others: { sessions: 99, agents: 99 }, context: { used: 68, due: true }, slotsFor: () => 12 };
   const extras = [
     {},
@@ -445,10 +449,10 @@ test("1.4.0: every line with the new sentences stays within the cap and keeps wh
   for (const config of configs) {
     for (const age of [1, 20, 70]) {
       // 5h: open, tight by pace, 96 % far from and near its reset, reached.
-      for (const five of [win(20, 3 * H), win(70, 2 * H), win(96, 4 * H + 24), win(96, 6), win(100, 3 * H)]) {
+      for (const five of [win(20, 3 * H), win(70, 2 * H), win(80, 4 * H + 24), win(96, 4 * H + 24), win(96, 6), win(100, 3 * H)]) {
         // The week: open, tight by pace, out, reached. Fable: tight by pace, out, none.
-        for (const week of [win(20, 4 * D), win(60, 4 * D), win(93, 4 * D), win(100, 2 * D)]) {
-          for (const fable of [win(62, 4 * D), win(92, 4 * D), null]) {
+        for (const week of [win(20, 4 * D), win(60, 4 * D), win(93, 4 * D), win(99, 4 * D), win(100, 2 * D)]) {
+          for (const fable of [win(62, 4 * D), win(92, 4 * D), win(100, 4 * D), null]) {
             for (const history of [null, heavy]) {
               const l = limits({ fetched_at: iso(NOW - age * MIN), fable_fetched_at: iso(NOW - age * MIN), five_hour: five, seven_day: week, fable, last_error: age > 1 ? err : null });
               // The line as 1.3.0 gave it, to know what must stay.
@@ -458,6 +462,7 @@ test("1.4.0: every line with the new sentences stays within the cap and keeps wh
                 const t = b.line;
                 seen.cells++;
                 assert.ok(t.length <= FIT_LINE, `${t.length}: ${t}`);
+                assert.ok(`Budget update: ${t.replace(/^Budget: /, "")}`.length <= 600, "the agent hook form fits");
                 assert.doesNotMatch(t, /…$/, t);
                 assert.match(t, /tell the user once, and offer to show the model budget\.$/, t);
                 if (five.used < 100) assert.match(t, /(Medium and large tasks: review in a subagent|Every task: plan)/, t);
@@ -489,13 +494,14 @@ test("1.4.0: every line with the new sentences stays within the cap and keeps wh
                 }
                 if (pausing) assert.doesNotMatch(t, /Before a large task|Do not start a large task/, t);
                 if (/Before a large task|Do not start a large task/.test(t)) seen.whenOut++;
-                // Left out while the 5h limit is out or reached again (thresholds are the defaults here).
-                if (p?.resumeDue && five.used < 90) {
+                // Left out while the 5h limit is tight or worse (thresholds are the defaults here; 70 % is
+                // tight by pace on a fresh line only).
+                if (p?.resumeDue && five.used < 70) {
                   assert.ok(t.includes(SENTENCES.resume()), t);
                   assert.equal(b.said.resume, true);
                   seen.resume++;
                 }
-                else assert.equal(b.said.resume, false);
+                else if (p?.resumeDue && five.used >= 75) assert.equal(b.said.resume, false);
                 assert.equal(b.said.resume, t.includes(SENTENCES.resume()));
                 assert.equal(b.said.nudge, t.includes(" Context 68%: update the session record now."));
                 if (b.said.nudge) seen.nudge++;
@@ -508,7 +514,7 @@ test("1.4.0: every line with the new sentences stays within the cap and keeps wh
       }
     }
   }
-  assert.equal(seen.cells, 6 * 3 * 5 * 4 * 3 * 2 * extras.length);
+  assert.equal(seen.cells, 7 * 3 * 6 * 5 * 4 * 2 * extras.length);
   // The sweep reaches every case it is meant to prove.
   for (const [k, n] of Object.entries(seen)) assert.ok(n > 0, `${k} never seen`);
   assert.ok(seen.stripped > 0 && seen.stripped < seen.paceNote, "pace notes are stripped only when needed");

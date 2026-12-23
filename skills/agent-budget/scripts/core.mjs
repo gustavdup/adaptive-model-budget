@@ -859,25 +859,27 @@ function extraSlots(cfg, extra) {
 }
 
 /**
- * The resume sentence is left out while the 5h limit is out or reached again: the 5h advice then says
- * to start nothing new, and both together would not fit the cap. said.resume stays false, so the
+ * The resume sentence is left out while the 5h limit is tight or worse: the 5h advice then says no
+ * new fan-outs or nothing new, and both together could pass the cap. said.resume stays false, so the
  * pause module keeps it for a later prompt.
  */
-const resumeFits = (fiveMode) => MODES.indexOf(fiveMode ?? "open") < MODES.indexOf("out");
+const resumeFits = (fiveMode) => MODES.indexOf(fiveMode ?? "open") < MODES.indexOf("tight");
 
 /**
  * The fan-out sentence: only with a fresh reading, the 5h and weekly windows open or steady, no 5h
  * advice or pause sentence, and N of 2 or more. `slotsFor` comes from costs.onHook; anything but a
  * whole number from 2 (cut to the fanout setting) shows nothing, and a throw is caught.
  */
-function fanoutText(cfg, slotsFor, five, week, p) {
+function fanoutText(cfg, slotsFor, five, week, p, fanMode = five?.mode) {
   if (typeof slotsFor !== "function" || !five || p.advice) return "";
   const calm = (w) => !w || ["open", "steady"].includes(w.mode);
   if (!["open", "steady"].includes(five.mode) || !calm(week)) return "";
   const cap = Math.min(cfg.fanout ?? DEFAULT_FANOUT, FANOUT_MAX);
   let n;
   try {
-    n = slotsFor({ used: five.used, resetsInMin: five.resets_in_min, mode: five.mode, cap });
+    // A window past its reset is a new, full one: size it for the whole window, not for 0 minutes.
+    const resetsInMin = five.resets_in_min > 0 ? five.resets_in_min : WINDOW_MIN.five_hour;
+    n = slotsFor({ used: five.used, resetsInMin, mode: fanMode, cap });
   } catch {
     return "";
   }
@@ -965,6 +967,8 @@ export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
   // 5h steady has no advice, and weekly steady only matters when its mechanical model or an effort differs from open.
   const openSteady = (w) => w && w.mode !== w.used_mode && ["open", "steady"].includes(w.mode) && ["open", "steady"].includes(w.used_mode);
   const undo = (w) => Object.assign(w, { mode: w.used_mode });
+  // The fan-out size keeps a pace step to steady: the fixed slots differ between open and steady.
+  const fanMode = five_hour?.mode;
   if (openSteady(five_hour)) undo(five_hour);
   // The weekly effort rows count for every role: any role on a model other than Fable uses them.
   const sameRow = (t, roles) => roles.every((r) => t.open[r] === t.steady[r]);
@@ -975,7 +979,7 @@ export function buildBudget(limits, config, nowMs, history = null, extra = {}) {
   if (openSteady(fable) && sameFableRow(cfg.roles) && sameFableRow(cfg.effort ?? DEFAULT_EFFORT)) undo(fable);
   const pausing = five_hour ? pauseFor(cfg, extra?.pause, five_hour.used, five_hour.resets_in_min) : null;
   const p = rolePlan(cfg, fable?.mode ?? null, seven_day?.mode ?? null, five_hour ? { mode: five_hour.mode, mins: five_hour.resets_in_min, pausing } : null);
-  slots.fanout = fanoutText(cfg, extra?.slotsFor, five_hour, seven_day, p);
+  slots.fanout = fanoutText(cfg, extra?.slotsFor, five_hour, seven_day, p, fanMode);
   if (!resumeFits(five_hour?.mode)) slots.resume = "";
   const ageMin = Math.round(ageMs(limits.fetched_at, nowMs) / 60_000);
   const age = ageMs(limits.fetched_at, nowMs) > REFRESH_AFTER_MS ? ` Reading ${ageMin} min old${fail.note}.` : "";

@@ -88,6 +88,21 @@ test("no fan-out sentence when the 5h or weekly limit needs care, the reading is
   assert.equal(build({}, { slotsFor }, resolveConfig({ enabled: "off" })).line, OFF_LINE);
 });
 
+test("a 5h window past its reset is sized as a new, full window", () => {
+  const calls = [];
+  const b = build({ fetched_at: iso(NOW - 20 * MIN), five_hour: win(70, -10) }, { slotsFor: (a) => (calls.push(a), 3) });
+  assert.ok(b.line.includes(SENTENCES.fanout(3)), b.line);
+  assert.deepEqual(calls, [{ used: 0, resetsInMin: 300, mode: "open", cap: 6 }]);
+});
+
+test("fan-out gets the 5h mode from before a pace step to steady is undone", () => {
+  // 45 % with 200 minutes left is on pace for 135 %: steady by pace, shown as open on the line.
+  const calls = [];
+  const b = build({ five_hour: win(45, 200) }, { slotsFor: (a) => (calls.push(a), 2) });
+  assert.match(b.line, /5h 45% open/);
+  assert.equal(calls[0].mode, "steady");
+});
+
 test("the fan-out number never passes the fanout setting", () => {
   assert.ok(build({}, { slotsFor: () => 9 }, resolveConfig({ fanout: 4 })).line.includes(SENTENCES.fanout(4)));
   assert.ok(build({}, { slotsFor: () => 40 }, resolveConfig({ fanout: 12 })).line.includes(SENTENCES.fanout(12)));
@@ -193,14 +208,14 @@ test("the resume sentence shows when due, and said.resume says so", () => {
   assert.deepEqual(off.said, { nudge: false, resume: false });
 });
 
-test("the resume sentence waits while the 5h limit is out or reached again", () => {
+test("the resume sentence waits while the 5h limit is tight or worse", () => {
   const due = { pause: { flagged: false, answer: null, resumeDue: true } };
-  for (const five of [win(92, 3 * H), win(100, 3 * H), win(96, 10)]) {
+  for (const five of [win(80, 3 * H), win(92, 3 * H), win(100, 3 * H), win(96, 10)]) {
     const b = build({ five_hour: five }, due);
     assert.doesNotMatch(b.line, /has reset/, b.line);
     assert.equal(b.said.resume, false);
   }
-  assert.equal(build({ five_hour: win(80, 3 * H) }, due).said.resume, true, "tight is fine");
+  assert.equal(build({ five_hour: win(55, 30) }, due).said.resume, true, "steady is fine");
   assert.equal(build({ fetched_at: iso(NOW - 50 * MIN), five_hour: win(96, 3 * H) }, due).said.resume, false, "stale too");
 });
 
