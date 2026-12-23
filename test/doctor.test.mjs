@@ -367,20 +367,17 @@ test("doctor --check: a failed check exits 1 with the short reason; a running ch
 
 // ---------- the skill ----------
 
-test("budget-doctor skill: user only, pre-approves doctor and doctor --check in POSIX, drive and PowerShell forms", () => {
+test("budget-doctor skill: user only, pre-approves exactly doctor and doctor --check, with no wildcard", () => {
   const text = readFileSync(fileURLToPath(new URL("../skills/budget-doctor/SKILL.md", import.meta.url)), "utf8");
   const head = `${text.split("\n---\n")[0]}\n`;
   assert.match(head, /^disable-model-invocation: true$/m);
+  const path = '"${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs"';
   for (const cmd of ["doctor", "doctor --check"]) {
-    for (const tool of ["Bash", "PowerShell"]) {
-      for (const path of ["/*/agent-budget/scripts/budget.mjs", '"/*/agent-budget/scripts/budget.mjs"', '"C:/*/agent-budget/scripts/budget.mjs"', '"C:\\*\\agent-budget\\scripts\\budget.mjs"', '"D:/*/agent-budget/scripts/budget.mjs"', '"D:\\*\\agent-budget\\scripts\\budget.mjs"']) {
-        assert.ok(head.includes(`  - ${tool}(node ${path} ${cmd})\n`), `${tool} ${path} ${cmd}`);
-      }
-    }
+    for (const tool of ["Bash", "PowerShell"]) assert.ok(head.includes(`  - ${tool}(node ${path} ${cmd})\n`), `${tool} ${cmd}`);
   }
-  // Only those two commands, and never a wildcard before the drive.
+  // Only those two commands, and never a wildcard.
   for (const line of head.split("\n").filter((l) => l.startsWith("  - "))) assert.match(line, / doctor( --check)?\)$/, line);
-  assert.doesNotMatch(head, /"\*:/);
+  assert.doesNotMatch(head, /\*/);
   assert.doesNotMatch(text, /\u2014/);
   assert.match(text, /the user/);
 });

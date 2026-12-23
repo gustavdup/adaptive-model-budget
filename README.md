@@ -327,6 +327,7 @@ Some things live outside `~/.config/model-budget`, and uninstall keeps them. Rem
 ## Privacy and safety
 
 - **The plugin's only network use is the usage check, and Claude Code makes it with its own login.** The plugin starts `claude -p` with no prompt and sends one `get_usage` request. That returns the same data `/usage` shows, and it uses no tokens. Like any Claude Code start, the child may make its own start-up calls. Telemetry, error reporting and the auto-updater are turned off for it.
+- **The skills pre-approve only exact commands.** Each skill lets a few whole `budget.mjs` commands run with no prompt, such as `show` or `doctor`, named by the plugin's own path and with no wildcard. Anything else, `config set` and `uninstall --yes` included, gets Claude Code's normal prompt. 1.3.0 used `*` patterns, which could match other commands: update to 1.4.0.
 - **No telemetry.** Nothing is sent anywhere else. The plugin never reads, prints or stores a token.
 - **Only the three limit figures are kept,** in `~/.config/model-budget/limits.json`, plus the weekly % per 4-hour block in `history.json`. The folder is mode 0700 and the files are 0600 (on Windows these modes mean little).
 - **The session heartbeat holds hashes and times only.** `sessions.json` keeps a short hash of each session, its project and its agents, plus times. Never a path, a raw id, a name or any text. It stays under 16 KB, and uninstall removes it.

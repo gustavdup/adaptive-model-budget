@@ -30,6 +30,7 @@ Everything new is off, opt-in or fails open by default. The only network use is 
 
 ### Fixed
 
+- **Security: exact pre-approved commands.** In 1.3.0 the skills pre-approved commands with a `*` pattern, so a command such as `node -e <code> .../agent-budget/scripts/budget.mjs show` also matched and could run any code with no prompt. Every skill now pre-approves only whole, exact commands that name the script through `${CLAUDE_SKILL_DIR}` or `${CLAUDE_PLUGIN_ROOT}`, with no wildcard. Commands with free arguments, such as `config set`, now get Claude Code's own prompt. `uninstall --yes` was never pre-approved and still is not.
 - **No more rescaling after a plan change.** 1.3.0 rescaled the stored history when it saw a big drop, which could go wrong after a wipe or an odd answer. Now a confirmed drop to 80 % or less of the last reading in the same week only marks the week, and the heavy and quiet day check pauses for the rest of it.
 - **The line could reach 600 characters and end in "…"** with several paced windows and failed checks. A last step now drops the "on pace for" notes first.
 - **`config set`** works when the settings file is not an object, and refuses, saving nothing, a change that would not take effect.

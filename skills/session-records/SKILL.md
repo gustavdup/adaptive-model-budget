@@ -2,18 +2,8 @@
 name: session-records
 description: Keep the project's session records in .session/ (RESUME.md, session-state.md, decisions.md) up to date, so work survives a compaction or a new session. Use when the Budget line says "update the session record", when the user asks to update or save the session record, before a compaction, after a compaction or resume that shows session records, and in long coordinator sessions that run many agents.
 allowed-tools:
-  - Bash(node /*/agent-budget/scripts/budget.mjs records status)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" records status)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" records status)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" records status)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" records status)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" records status)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs records status)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" records status)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" records status)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" records status)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" records status)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" records status)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" records status)
+  - PowerShell(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" records status)
 ---
 
 # Session records

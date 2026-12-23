@@ -3,30 +3,10 @@ name: budget-doctor
 description: Check that the model budget plugin works, one line per check, and explain any problem. Run by the user as a slash command.
 disable-model-invocation: true
 allowed-tools:
-  - Bash(node /*/agent-budget/scripts/budget.mjs doctor)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" doctor)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" doctor)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" doctor)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" doctor)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" doctor)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs doctor)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" doctor)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" doctor)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" doctor)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" doctor)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" doctor)
-  - Bash(node /*/agent-budget/scripts/budget.mjs doctor --check)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" doctor --check)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" doctor --check)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" doctor --check)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" doctor --check)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" doctor --check)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs doctor --check)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" doctor --check)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" doctor --check)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" doctor --check)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" doctor --check)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" doctor --check)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" doctor)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" doctor --check)
+  - PowerShell(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" doctor)
+  - PowerShell(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" doctor --check)
 ---
 
 # Budget doctor

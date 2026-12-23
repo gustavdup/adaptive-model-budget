@@ -3,30 +3,10 @@ name: budget
 description: Show the current model budget reading, roles and settings. Run by the user as a slash command.
 disable-model-invocation: true
 allowed-tools:
-  - Bash(node /*/agent-budget/scripts/budget.mjs show)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" show)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" show)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" show)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" show)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" show)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs show)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" show)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" show)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" show)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" show)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" show)
-  - Bash(node /*/agent-budget/scripts/budget.mjs refresh --force)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" refresh --force)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" refresh --force)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" refresh --force)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" refresh --force)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" refresh --force)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs refresh --force)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" refresh --force)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" refresh --force)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" refresh --force)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" refresh --force)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" refresh --force)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" show)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" refresh --force)
+  - PowerShell(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" show)
+  - PowerShell(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" refresh --force)
 ---
 
 # Budget

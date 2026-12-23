@@ -3,29 +3,17 @@ name: budget-uninstall
 description: Remove the model budget background job and delete all its settings and readings. Run by the user as a slash command.
 disable-model-invocation: true
 allowed-tools:
-  - Bash(node /*/agent-budget/scripts/budget.mjs uninstall)
-  - Bash(node "/*/agent-budget/scripts/budget.mjs" uninstall)
-  - Bash(node "C:/*/agent-budget/scripts/budget.mjs" uninstall)
-  - Bash(node "C:\*\agent-budget\scripts\budget.mjs" uninstall)
-  - Bash(node "D:/*/agent-budget/scripts/budget.mjs" uninstall)
-  - Bash(node "D:\*\agent-budget\scripts\budget.mjs" uninstall)
-  - PowerShell(node /*/agent-budget/scripts/budget.mjs uninstall)
-  - PowerShell(node "/*/agent-budget/scripts/budget.mjs" uninstall)
-  - PowerShell(node "C:/*/agent-budget/scripts/budget.mjs" uninstall)
-  - PowerShell(node "C:\*\agent-budget\scripts\budget.mjs" uninstall)
-  - PowerShell(node "D:/*/agent-budget/scripts/budget.mjs" uninstall)
-  - PowerShell(node "D:\*\agent-budget\scripts\budget.mjs" uninstall)
-  - Bash(git rev-parse --path-format=absolute --git-common-dir)
-  - PowerShell(git rev-parse --path-format=absolute --git-common-dir)
+  - Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" uninstall)
+  - PowerShell(node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" uninstall)
   - Read(~/.config/model-budget/progress/**)
 ---
 
 # Budget uninstall
 
-The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs"`. Below, it is called `budget`.
+The script is: `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs"`. Below, it is called `budget`, except for the commands that run without a prompt: those are written out in full. Run them exactly as written, so they match the pre-approved rule.
 
 1. Look for unfinished agent checkpoints first. Uninstall deletes some of them, and the user should know before saying yes. Change nothing in this step.
-   - Run `budget uninstall` with no `--yes`. It changes nothing and names the config folder (`~/.config/model-budget` unless `MODEL_BUDGET_DIR` is set).
+   - Run `node "${CLAUDE_PLUGIN_ROOT}/skills/agent-budget/scripts/budget.mjs" uninstall` with no `--yes`. It changes nothing and names the config folder (`~/.config/model-budget` unless `MODEL_BUDGET_DIR` is set).
    - Config folder: list the `*-progress.md` files in every folder under `<config folder>/progress/`. These are checkpoints of agents that ran outside a git repo. Uninstall deletes them.
    - Current project: run `git rev-parse --path-format=absolute --git-common-dir`. If the answer is an absolute path ending in `/.git`, the project root is the folder that holds it (for a worktree, this is the main checkout). Any other answer (not a repo, a git older than 2.31 that prints the flag back, or a submodule, whose common dir is under the parent's `.git/modules/`): skip the project check and say so in one line. List the `*-progress.md` files in `<project root>/.session/agents/`. Uninstall keeps these.
    - A checkpoint is unfinished when its last non-empty line does not start with `DONE`. Use Glob and Read; never run `progress-dir` here, since it creates folders.
