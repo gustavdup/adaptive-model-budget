@@ -27,7 +27,7 @@ import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, VERSION, pauseLevel, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
+import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, VERSION, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
 import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
@@ -250,11 +250,15 @@ async function hookInput() {
 /**
  * The hook input without the text no module needs: the user's prompt, the agent's prompt and report,
  * the last assistant message. So no module can log them by mistake. `tool_input.description` stays
- * (the role tag). Returns an object or null.
+ * (the role tag). A prompt that is a background agent's completion notice (it starts with
+ * `<task-notification>`, W3.1 F3) leaves only `task_notification: true`. Returns an object or null.
  */
+export const TASK_NOTICE = "<task-notification>";
 export function stripInput(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const out = { ...v };
+  delete out.task_notification;
+  if (typeof v.prompt === "string" && v.prompt.startsWith(TASK_NOTICE)) out.task_notification = true;
   delete out.prompt;
   delete out.last_assistant_message;
   for (const k of ["tool_input", "tool_response"]) {
@@ -506,9 +510,7 @@ export function showText(dir, nowMs = Date.now(), { mods = MODULES, jobState = j
     else if (w && w.pace !== null && w.pace !== undefined) out.push(`  ${label}: ${w.used} % used, on pace for ${w.pace} % at the reset${w.mode !== w.used_mode ? ` (${w.used_mode} by % used, ${w.mode} by pace)` : ""}.`);
   }
   out.push(`Parallel agents: at most ${cfg.fanout} at once (fanout), shared by every Claude Code session on this machine.`);
-  const level = pauseLevel(cfg);
-  const at = cfg.limit_auto_pause === "off" ? "" : ` at ${level} %${level !== cfg.limit_auto_pause_at ? ` (limit_auto_pause_at ${cfg.limit_auto_pause_at}, raised to thresholds.out)` : ""}`;
-  out.push(`Pause near the 5h limit: ${cfg.limit_auto_pause}${at} (ask: ask you once whether to pause the subagents; on: pause them without asking; off: never pause, only advise).`);
+  // The pause setting is shown once, by the pause module's own lines below (D9).
   out.push(`Session records: ${cfg.records} (on: nudge to update the session record as the context fills, and help after a compaction).`);
   out.push("", "Roles. Plan, build, review and final check follow the Fable mode, or the weekly mode once that is tight or worse and further along. Mechanical follows the weekly mode.");
   if (b.roles) out.push(`Now: ${rolesText(b.roles, b.effort)}`);

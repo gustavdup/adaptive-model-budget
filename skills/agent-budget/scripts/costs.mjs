@@ -710,14 +710,16 @@ function buildModel(ctx) {
 
 /**
  * Handler: { extra: { slotsFor }, said }. Also notes a "prompt" event (transcripts=on, user prompts
- * only), which voids calibration spans the main session spent in.
+ * only, not a background agent's `<task-notification>`), which voids calibration spans the main
+ * session spent in.
  * slotsFor({ used, resetsInMin, mode, cap, build }) sizes for build agents; `build` is the build role's
  * model when the caller has it, else it is worked out here.
  */
 export function onHook(ctx) {
   const on = transcriptsOn(ctx);
   const input = ctx.input;
-  if (on && input?.hook_event_name === "UserPromptSubmit" && typeof input.session_id === "string" && input.session_id) {
+  // A background agent's completion notice also fires UserPromptSubmit: it is not the user, so no event.
+  if (on && input?.hook_event_name === "UserPromptSubmit" && input.task_notification !== true && typeof input.session_id === "string" && input.session_id) {
     try {
       appendLine(logPath(ctx.dir), { t: nowS(ctx.nowMs ?? Date.now()), e: "prompt", s: shortHash(input.session_id) });
     } catch {}

@@ -31,8 +31,11 @@ export const COMPACT_BUFFER = 33_000;
 /** The nudge starts this many points before the compaction point, then repeats every NUDGE_STEP. */
 export const NUDGE_LEAD = 10;
 export const NUDGE_STEP = 5;
-/** SessionStart output over about 2,000 characters is cut (T7), so all of it stays under this. */
-export const START_CAP = 1800;
+/**
+ * All SessionStart output stays under this. Live (W3.1, Claude Code 2.1.301) 5,000 and 9,000 characters
+ * were kept whole and 12,000 was cut to a short preview, so the cut lies between 9,000 and 12,000.
+ */
+export const START_CAP = 8000;
 /** Checkpoint folders outside a repo are pruned after this long untouched. */
 export const PRUNE_MS = 30 * 86_400_000;
 /** Checkpoints older than this are left alone and not counted (the skill's 7-day rule). */

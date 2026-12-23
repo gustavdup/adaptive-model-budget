@@ -342,6 +342,9 @@ test("onHook: slotsFor gives the fixed slots with nothing measured, and a prompt
   const log = readFileSync(join(dir, "agents.log"), "utf8");
   assert.deepEqual(parseLog(log).map((l) => [l.e, l.s]), [["prompt", shortHash("sess-1")]]);
   assert.ok(!log.includes("secret") && !log.includes("sess-1"));
+  // A background agent's completion notice is not a user prompt: no event.
+  onHook(ctxFor(dir, { input: { hook_event_name: "UserPromptSubmit", session_id: "sess-1", task_notification: true } }));
+  assert.equal(readFileSync(join(dir, "agents.log"), "utf8"), log);
   const off = tempDir();
   onHook(ctxFor(off, { cfg: cfg({ transcripts: "off" }), input: { hook_event_name: "UserPromptSubmit", session_id: "s" } }));
   assert.equal(existsSync(join(off, "agents.log")), false);

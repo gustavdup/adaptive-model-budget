@@ -262,7 +262,7 @@ test("reinjectText stays under its cap with huge files, and strips control chara
   assert.doesNotMatch(t, /LAST-LINE/);
   assert.equal(R.readHead(join(top, ".session", "RESUME.md"), 10), "\u001b[31mFIRST");
   assert.equal(R.readHead(join(top, "missing")), null);
-  assert.ok(R.START_CAP < 2000, "T7: SessionStart output over about 2,000 characters is cut");
+  assert.equal(R.START_CAP, 8000, "W3.1: 9,000 characters were kept whole, 12,000 were cut");
 });
 
 // ---------- checkpoints ----------

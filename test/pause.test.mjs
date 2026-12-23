@@ -374,6 +374,13 @@ test("onHook and showLines survive missing and bad files", () => {
   assert.ok(showLines(ctxOf(dir)).length >= 1);
 });
 
+test("showLines gives the pause setting, with the raised level when thresholds.out is higher (D9)", () => {
+  const dir = setup();
+  const raised = showLines(ctxOf(dir, { cfg: cfgOf({ limit_auto_pause: "on", limit_auto_pause_at: 85, thresholds: { steady: 50, tight: 75, out: 92 } }) }))[0];
+  assert.match(raised, /^Pause: on at 92 % of the 5h limit \(limit_auto_pause_at 85, raised to thresholds\.out\) \(ask:/);
+  assert.match(showLines(ctxOf(dir))[0], /^Pause: ask at 95 % of the 5h limit \(ask:/);
+});
+
 // ---------- agent-start ----------
 
 test("agent-start: the note only while a pause is active (T1), or at the level for the file channel (T1c)", () => {

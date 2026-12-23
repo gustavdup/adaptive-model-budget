@@ -554,7 +554,8 @@ export function showLines(ctx) {
   const mode = cfg?.limit_auto_pause ?? "ask";
   const level = pauseLevel(cfg);
   if (mode === "off") return ["Pause: off (subagents are never paused near the 5h limit)."];
-  const lines = [`Pause: ${mode} at ${level} % of the 5h limit (ask: ask you once whether to pause the subagents until the reset; on: pause them without asking).`];
+  const raised = Number.isFinite(cfg?.limit_auto_pause_at) && level !== cfg.limit_auto_pause_at ? ` (limit_auto_pause_at ${cfg.limit_auto_pause_at}, raised to thresholds.out)` : "";
+  const lines = [`Pause: ${mode} at ${level} % of the 5h limit${raised} (ask: ask you once whether to pause the subagents until the reset; on: pause them without asking).`];
   const s = pauseState(readPause(dir), limits, cfg, nowMs);
   const g = readGrace(dir);
   const told = g.window !== null && s.window !== null && sameReset(g.window, s.window) ? Object.keys(g.agents).length : 0;
