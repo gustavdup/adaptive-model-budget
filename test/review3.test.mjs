@@ -147,7 +147,8 @@ test("a stale lock left by a crashed run is taken over", async () => {
 test("the scan stops at its time limit", async () => {
   const root = tmp();
   const now = Date.now();
-  for (let i = 0; i < 5; i++) writeFileSync(join(root, `${i}.jsonl`), `${JSON.stringify({ timestamp: iso(now - D), message: { id: `m${i}`, usage: { input_tokens: 1 } } })}\n`);
+  mkdirSync(join(root, "p"));
+  for (let i = 0; i < 5; i++) writeFileSync(join(root, "p", `${i}.jsonl`), `${JSON.stringify({ timestamp: iso(now - D), message: { id: `m${i}`, usage: { input_tokens: 1 } } })}\n`);
   const r = await scanTranscripts({ root, nowMs: now, timeoutMs: -1 });
   assert.equal(r.files, 5);
   assert.equal(r.read, 0);
