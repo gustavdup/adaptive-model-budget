@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOOK_COMMANDS, OWN_FILES, SAFE_FALLBACK, agentHook, hook, refresh } from "../skills/agent-budget/scripts/budget.mjs";
+import { HOOK_COMMANDS, OWN_FILES, SAFE_FALLBACK, agentHook, dropTemps, hook, refresh } from "../skills/agent-budget/scripts/budget.mjs";
 import { buildBudget, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { projectSlug } from "../skills/agent-budget/scripts/files.mjs";
 import { jobStatus } from "../skills/agent-budget/scripts/job.mjs";
@@ -309,9 +309,22 @@ test("OWN_FILES lists every 1.4.0 file, and uninstall removes them", () => {
   const dir = tmp();
   for (const f of files.filter((f) => f !== "progress")) writeFileSync(join(dir, f), "{}");
   mkdirSync(join(dir, "progress", "x-12345678"), { recursive: true });
+  writeFileSync(join(dir, "grace.json.4242.tmp"), "{"); // left by a killed run (W3.3 m11)
   const r = cli(dir, "uninstall", "--yes");
   assert.equal(r.status, 0);
   assert.equal(existsSync(dir), false);
+});
+
+test("dropTemps removes our own old temp files only (W3.3 m11)", () => {
+  const dir = tmp();
+  const names = ["limits.json.12.tmp", "grace.json.99.tmp", "costs.json.7.tmp", "other.json.12.tmp", "limits.json.tmp", "notes.txt"];
+  for (const n of names) writeFileSync(join(dir, n), "x");
+  const old = new Date(Date.now() - 2 * 3_600_000);
+  for (const n of names.filter((n) => n !== "costs.json.7.tmp")) utimesSync(join(dir, n), old, old);
+  dropTemps(dir);
+  assert.deepEqual(readdirSync(dir).sort(), ["costs.json.7.tmp", "limits.json.tmp", "notes.txt", "other.json.12.tmp"], "a fresh one (a live writer) stays");
+  dropTemps(dir, 0);
+  assert.deepEqual(readdirSync(dir).sort(), ["limits.json.tmp", "notes.txt", "other.json.12.tmp"]);
 });
 
 test("HOOK_COMMANDS names every hook command", () => {

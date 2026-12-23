@@ -23,7 +23,7 @@
 // budget.json, history.json. Folder 0700, files 0600, written with a temp file and rename.
 
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,8 @@ export const OWN_FILES = [
   // 1.4.0
   "agents.log", "costs.json", "pause.json", "grace.json", "records.json", "seen.json", "sessions.json", "sessions.lock", "grace.lock", "empty-mcp.json", "progress",
 ];
+/** A temp file of one of ours older than this is left from a killed run, and refresh removes it. */
+const TEMP_MAX_AGE_MS = 3_600_000;
 /** The agent hook gives the same news again only after this long, so a fan-out does not repeat it. */
 const HOOK_REPEAT_MS = 10 * 60_000;
 /** The transcript scan runs at most this often, and only in a background refresh. */
@@ -104,6 +106,27 @@ function recordHistory(dir, file, nowMs) {
 }
 
 /** Keep run.log private and small. It is cut in place, because the job writes to it in append mode. */
+/**
+ * Remove temp files a killed run left behind (`<own file>.<pid>.tmp`, W3.3 m11): only names from
+ * OWN_FILES, only plain files, only when older than `minAgeMs` (a live writer's file is seconds old).
+ */
+export function dropTemps(dir, minAgeMs = TEMP_MAX_AGE_MS, nowMs = Date.now()) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const m = /^(.+)\.\d+\.tmp$/.exec(n);
+    if (!m || !OWN_FILES.includes(m[1])) continue;
+    try {
+      const st = lstatSync(join(dir, n));
+      if (st.isFile() && nowMs - st.mtimeMs >= minAgeMs) rmSync(join(dir, n), { force: true });
+    } catch {}
+  }
+}
+
 export function tidyLog(dir) {
   const p = join(dir, "run.log");
   try {
@@ -370,6 +393,7 @@ export async function refresh(dir, { force = false, now = () => Date.now(), fetc
     }
     writeAtomic(p.limits, file);
     tidyLog(dir);
+    dropTemps(dir);
     // The feature modules, still under the lock. Each writes only its own files.
     try {
       const ctx = makeCtx(dir, { nowMs: now(), env, limits: parseLimits(file) });
@@ -953,6 +977,7 @@ export async function main(argv) {
       pause.clearPauseFiles(dir); // PAUSE files in progress folders outside this one
       // Delete only our own files, never the whole folder: MODEL_BUDGET_DIR may point somewhere shared.
       for (const f of OWN_FILES) rmSync(join(dir, f), { recursive: true, force: true });
+      dropTemps(dir, 0);
       try {
         rmdirSync(dir);
       } catch {}
