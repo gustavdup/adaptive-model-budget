@@ -7,6 +7,6 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "eval": "claude plugin eval . --no-publish --trust-plugin --model sonnet --judge-model haiku --ablation none --runs 1 --threshold 0.8 --max-cost-usd 5 --allow-tools Write Edit"
+    "eval": "claude plugin eval . --no-publish --trust-plugin --model sonnet --judge-model haiku --ablation none --runs 1 --threshold 0.8 --max-cost-usd 2 --allow-tools Write Edit"
   }
 }

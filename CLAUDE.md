@@ -181,7 +181,7 @@ claude --plugin-dir .
 `npm run eval` runs the skill evals:
 
 ```bash
-claude plugin eval . --no-publish --trust-plugin --model sonnet --judge-model haiku --ablation none --runs 1 --threshold 0.8 --max-cost-usd 5 --allow-tools Write Edit
+claude plugin eval . --no-publish --trust-plugin --model sonnet --judge-model haiku --ablation none --runs 1 --threshold 0.8 --max-cost-usd 2 --allow-tools Write Edit
 ```
 
 - Every eval run spends real usage, about 4 to 7 cents per case. Evals are not in `npm test` or CI.

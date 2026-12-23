@@ -358,10 +358,10 @@ See [CLAUDE.md](CLAUDE.md). Run the tests with `npm test`, or `node --test test/
 **Skill evals.** `npm run eval` checks that Claude follows the line, using fixed test lines (fixtures) built by the real code. It runs:
 
 ```
-claude plugin eval . --no-publish --trust-plugin --model sonnet --judge-model haiku --ablation none --runs 1 --threshold 0.8 --max-cost-usd 5 --allow-tools Write Edit
+claude plugin eval . --no-publish --trust-plugin --model sonnet --judge-model haiku --ablation none --runs 1 --threshold 0.8 --max-cost-usd 2 --allow-tools Write Edit
 ```
 
-- `--no-publish` keeps the report on your machine. `--trust-plugin` answers the first-run trust question. `--model sonnet` and `--judge-model haiku` keep the cost down. `--runs 1` runs each case once, and `--threshold 0.8` is the pass mark. `--max-cost-usd 5` stops the run at 5 dollars. `--allow-tools Write Edit` grants only what the records case needs.
+- `--no-publish` keeps the report on your machine. `--trust-plugin` answers the first-run trust question. `--model sonnet` and `--judge-model haiku` keep the cost down. `--runs 1` runs each case once, and `--threshold 0.8` is the pass mark. `--max-cost-usd 2` stops the run at 2 dollars; a full run costs about $1.50. `--allow-tools Write Edit` grants only what the records case needs.
 - **Evals spend your usage.** Every case is a real model call, about 4 to 7 cents each at API prices. They are not part of `npm test` or CI.
 - Each case sets `EVAL_MODEL_BUDGET_FIXTURE`. In that mode the hooks print the fixture's line and touch no file.
 

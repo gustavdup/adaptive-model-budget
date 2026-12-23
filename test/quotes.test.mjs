@@ -104,3 +104,22 @@ test("the 1.4.0 sentences have the lengths the line cap was worked out with", ()
   assert.equal(SENTENCES.others(150, 120), " 99 other sessions, 99 agents running.");
   assert.equal(SENTENCES.others(150, 120).length, 38);
 });
+
+test("the skill holds the words other code and the eval graders point at", () => {
+  // records.mjs's session-start sentence and the resume wake-up name these.
+  assert.ok(skill.includes("unfinished agent checkpoint"), "unfinished agent checkpoint");
+  assert.match(skill, /^## Resume paused work$/m);
+  const records = readFileSync(fileURLToPath(new URL("../skills/agent-budget/scripts/records.mjs", import.meta.url)), "utf8");
+  assert.ok(records.includes("unfinished agent checkpoint"));
+  assert.ok(records.includes('section "Resume paused work"'));
+  // The fanout and resume eval cases match these word for word.
+  const fanout = readFileSync(fileURLToPath(new URL("../skills/agent-budget/references/fan-out.md", import.meta.url)), "utf8");
+  for (const q of ["Hard rules (they come before the task):", "If a tool call is refused for a Budget pause", 'Continue from the last "next:" line']) assert.ok(fanout.includes(q), q);
+});
+
+test("package.json eval script: capped cost, one run, no real servers or mcp grants", () => {
+  const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  const s = pkg.scripts.eval;
+  for (const f of ["--max-cost-usd 2", "--runs 1", "--no-publish", "--trust-plugin", "--model sonnet"]) assert.ok(s.includes(f), f);
+  assert.doesNotMatch(s, /--allow-real-servers|--mocks off|mcp__/);
+});
