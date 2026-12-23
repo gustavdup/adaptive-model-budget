@@ -122,6 +122,30 @@ test("the entry's SAFE_FALLBACK copy equals budget.mjs's", () => {
   assert.doesNotMatch(text, /^import /m, "only dynamic imports in the entry");
 });
 
+test("hook-entry.mjs runs only the six hook commands, and its list equals budget.mjs's", () => {
+  const text = readFileSync(ENTRY, "utf8");
+  const m = /^const HOOK_COMMANDS = (\[[^\]]*\]);$/m.exec(text);
+  assert.ok(m, "hook-entry.mjs has its own HOOK_COMMANDS literal");
+  assert.deepEqual(JSON.parse(m[1]), HOOK_COMMANDS);
+  const dir = tmp();
+  for (const args of [["uninstall", "--yes"], ["config", "set", "pace=off"], ["config", "init"], ["refresh", "--force"]]) {
+    const r = run(ENTRY, dir, args);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], args.join(" "));
+  }
+  assert.deepEqual(readdirSync(dir), [], "nothing written");
+});
+
+test("hook-entry.mjs exits 0 silently on a late throw in budget.mjs", () => {
+  const dir = tmp();
+  const scripts = tmp();
+  copyFileSync(ENTRY, join(scripts, "hook-entry.mjs"));
+  writeFileSync(join(scripts, "budget.mjs"), 'export async function main() { setTimeout(() => { throw new Error("late"); }, 20); Promise.reject(new Error("x")); await new Promise((r) => setTimeout(r, 200)); }\n');
+  const h = run(join(scripts, "hook-entry.mjs"), dir, ["hook"]);
+  assert.deepEqual([h.status, h.stdout, h.stderr], [0, `${SAFE_FALLBACK}\n`, ""]);
+  const a = run(join(scripts, "hook-entry.mjs"), dir, ["agent-stop"], { input: "{}" });
+  assert.deepEqual([a.status, a.stdout, a.stderr], [0, "", ""]);
+});
+
 // ---------- fixture mode ----------
 
 test("fixture mode: an unknown name prints the fixed line and writes nothing", () => {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // model-budget: the entry for every hook command but the gate: `node hook-entry.mjs <command>`.
 //
+// 0. Only the six hook commands run. Any other (`uninstall --yes`, `config set ...`) does nothing.
 // 1. EVAL_MODEL_BUDGET_FIXTURE set to any value means fixture mode, checked before any import: `hook`
 //    prints the fixture's line, built by core.mjs from fixtures.mjs with a fixed clock. Nothing else
 //    runs: no refresh, no file written, no stdin read, no script copy. An unknown name, or any failure,
@@ -16,12 +17,17 @@
 /** A copy of SAFE_FALLBACK in budget.mjs. A test checks the two are equal. */
 const SAFE_FALLBACK = "Budget: unknown. Fallback: Plan opus high, build opus medium, review fable high, mechanical sonnet low.";
 const FIXTURE_UNKNOWN = "Budget: unknown test fixture.";
+/** A copy of HOOK_COMMANDS in budget.mjs. A test checks the two are equal. Any other command does nothing. */
+const HOOK_COMMANDS = ["hook", "agent-hook", "agent-start", "agent-stop", "session-start", "pre-compact"];
 
 const args = process.argv.slice(2);
 const cmd = args[0];
 
-/** Print (at most one line) and exit 0 once stdout has taken it. */
+let done = false;
+/** Print (at most one line) and exit 0 once stdout has taken it. Runs once. */
 function finish(text) {
+  if (done) return process.exit(0);
+  done = true;
   const out = text ? `${String(text).split("\n")[0]}\n` : "";
   process.exitCode = 0;
   process.stdout.write(out, () => process.exit(0));
@@ -42,6 +48,7 @@ async function fixtureLine(name) {
 }
 
 async function run() {
+  if (!HOOK_COMMANDS.includes(cmd)) return "";
   const fixture = process.env.EVAL_MODEL_BUDGET_FIXTURE;
   if (fixture !== undefined) return cmd === "hook" ? fixtureLine(fixture) : "";
   try {
@@ -52,5 +59,10 @@ async function run() {
     return cmd === "hook" ? SAFE_FALLBACK : "";
   }
 }
+
+// Last resort: a late throw or rejection anywhere still exits 0, silently (hook: the fallback line).
+const bail = () => finish(cmd === "hook" ? SAFE_FALLBACK : "");
+process.on("uncaughtException", bail);
+process.on("unhandledRejection", bail);
 
 run().then(finish, () => finish(cmd === "hook" ? SAFE_FALLBACK : ""));
