@@ -278,8 +278,13 @@ test("selfHashOf and makeCtx: others is for this session with hook input, for al
   makeCtx(dir, { input: { session_id: "abc" }, sessionsMod });
   makeCtx(dir, { sessionsMod });
   assert.deepEqual(seen, [shortHash("abc"), null]);
-  // The real stub throws: others is null, and the ctx is still built.
-  assert.equal(makeCtx(dir, { input: { session_id: "abc" } }).others, null);
+  // The real module, with no sessions file: nobody else is counted.
+  const real = makeCtx(dir, { input: { session_id: "abc" } }).others;
+  assert.equal(real.sessions, 0);
+  assert.equal(real.agents, 0);
+  // A module that throws: others is null, and the ctx is still built.
+  const bad = { parseSessions: () => { throw new Error("x"); }, othersView: () => ({}) };
+  assert.equal(makeCtx(dir, { input: { session_id: "abc" }, sessionsMod: bad }).others, null);
 });
 
 // ---------- hooks.json ----------
