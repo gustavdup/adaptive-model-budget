@@ -140,3 +140,14 @@ test("two sessions: A's two agents show on B's line and take 2 from B's fan-out,
   const busy = fanoutSlots({ used: 20, resetsInMin: 200, cost, cap: 6, mode: "open", others: { agents: 2 } });
   assert.deepEqual([free, busy], [6, 4]);
 });
+
+test("the real othersView hands calibrate a bound two-argument busyIn", async () => {
+  const { parseSessions, othersView } = await import("../skills/agent-budget/scripts/sessions.mjs");
+  const { dir } = folder();
+  const cwd = tmp();
+  for (const sid of ["sess-A", "sess-B"]) hook(dir, "hook", { session_id: sid, cwd });
+  const view = othersView(parseSessions(JSON.parse(readFileSync(join(dir, "sessions.json"), "utf8"))), null, Date.now());
+  assert.equal(typeof view.busyIn, "function");
+  const n = view.busyIn(Date.now() - 10 * MIN, Date.now() + MIN);
+  assert.ok(Number.isFinite(n) && n >= 2, String(n));
+});
