@@ -49,8 +49,9 @@ for (const name of names) {
   test(`${name}: each pre-approved command is written in the body in the same form`, () => {
     const { rules, body } = skill(name);
     for (const { inner } of rules) {
-      // The command ends there: a closing backtick, the end of a line, or a comment in a code block.
-      const at = new RegExp(`${inner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\`|\\n| +#)`);
+      // The command ends there: a closing backtick or the end of a line. Never a trailing comment,
+      // which the model may copy and which then may not match the exact rule (W3.5 m1).
+      const at = new RegExp(`${inner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\`|\\n)`);
       assert.match(body, at, inner);
     }
   });

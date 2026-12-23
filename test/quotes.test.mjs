@@ -82,7 +82,7 @@ test("the quotes the old review6 test checked are all here", () => {
   for (const q of old) assert.ok(all.includes(q), q);
   // Two that are not fragments of one sentence: the pace note and the agent hook's first words.
   assert.match(line({ seven_day: win(85, H) }), /enough left/);
-  assert.match(skill, /"Enough left"/);
+  assert.match(skill, /"enough left"/);
   assert.match(skill, /"Budget update"/);
 });
 
@@ -112,9 +112,16 @@ test("the skill holds the words other code and the eval graders point at", () =>
   const records = readFileSync(fileURLToPath(new URL("../skills/agent-budget/scripts/records.mjs", import.meta.url)), "utf8");
   assert.ok(records.includes("unfinished agent checkpoint"));
   assert.ok(records.includes('section "Resume paused work"'));
-  // The fanout and resume eval cases match these word for word.
+  // The fanout and resume eval cases match these word for word. The blocks live in SKILL.md
+  // itself (D6: a reference the model must Read was skipped), and only there.
   const fanout = readFileSync(fileURLToPath(new URL("../skills/agent-budget/references/fan-out.md", import.meta.url)), "utf8");
-  for (const q of ["Hard rules (they come before the task):", "If a tool call is refused for a Budget pause", 'Continue from the last "next:" line']) assert.ok(fanout.includes(q), q);
+  for (const q of ["Hard rules (they come before the task):", "If a tool call is refused for a Budget pause", 'Continue from the last "next:" line']) {
+    assert.ok(skill.includes(q), q);
+    assert.ok(!fanout.includes(q), `fan-out.md keeps a second copy of: ${q}`);
+  }
+  assert.match(skill, /^### Brief blocks$/m);
+  assert.ok(fanout.includes('under "Brief blocks"'));
+  assert.ok(skill.includes("word for word"));
 });
 
 test("package.json eval script: capped cost, one run, no real servers or mcp grants", () => {

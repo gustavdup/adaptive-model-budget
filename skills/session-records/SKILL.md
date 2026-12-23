@@ -19,7 +19,8 @@ Session records are three short files in the project's `.session/` folder. They 
 - The Budget line says `Context 68%: update the session record now.` (any %). The context is filling up, so update the records now, before the compaction comes.
 - The user asks to update or save the session record.
 - After a step that matters in a long session: an agent wave finished, a decision made, a question asked that the user has not answered yet.
-- After a compaction. A session start shows "Session records from earlier turns" with a short part of the records (under about 1,800 characters). Read `RESUME.md` in full before going on, then carry on from its current step.
+- A new or resumed session. The session start shows `Session records for this project: ...`. Read `RESUME.md` before going on with earlier work.
+- After a compaction. A session start shows "Session records from earlier turns" with a short part of the records (under about 8,000 characters). Read `RESUME.md` in full before going on, then carry on from its current step.
 
 ## The routine
 
