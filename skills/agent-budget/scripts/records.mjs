@@ -7,7 +7,7 @@
 
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, parse as parsePath, relative, resolve } from "node:path";
 import { appendLine, excludePath, gitDirs, projectRoot, projectSlug, readJson, readTail, shortHash, writeAtomic } from "./files.mjs";
 
@@ -255,7 +255,9 @@ export const gitArgs = (root) => ["-C", root, "ls-files", "--", ":(icase).sessio
  */
 export function gitTracked(root, run = execFileSync) {
   try {
-    const out = run("git", gitArgs(root), { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    // cwd is the temp folder: on Windows a bare name is looked up in the working folder first, so a
+    // project's own git.exe must never run from here (W3.3 m10). `-C root` points git at the project.
+    const out = run("git", gitArgs(root), { cwd: tmpdir(), encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     return String(out ?? "").trim() ? "tracked" : "untracked";
   } catch {
     return null;

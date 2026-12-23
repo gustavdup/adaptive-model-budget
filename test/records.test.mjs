@@ -3,6 +3,7 @@
 // a test checks that a missing git gives no answer (the CLI runs under safeEnv, with an empty PATH).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -526,14 +527,15 @@ test("R1.7-1: a linked .session or linked record file is never read or appended 
 test("R1.7-1 and 9: git is asked about the whole .session folder in any case, and its answers are read", () => {
   assert.deepEqual(R.gitArgs("/r"), ["-C", "/r", "ls-files", "--", ":(icase).session"]);
   const calls = [];
-  const run = (out) => (cmd, args, opts) => (calls.push([cmd, args, opts.timeout]), out);
+  const run = (out) => (cmd, args, opts) => (calls.push([cmd, args, opts.timeout, opts.cwd]), out);
   assert.equal(R.gitTracked("/r", run(".session/resume.md\n")), "tracked");
   assert.equal(R.gitTracked("/r", run(".session\n")), "tracked", "a tracked link or submodule");
   assert.equal(R.gitTracked("/r", run("")), "untracked");
   assert.equal(R.gitTracked("/r", () => {
     throw new Error("not a repo");
   }), null);
-  assert.deepEqual(calls[0], ["git", ["-C", "/r", "ls-files", "--", ":(icase).session"], 1000]);
+  // W3.3 m10: started from the temp folder, never the project, so no project git.exe runs on Windows.
+  assert.deepEqual(calls[0], ["git", ["-C", "/r", "ls-files", "--", ":(icase).session"], 1000, tmpdir()]);
   // tracked or no answer: nothing read back, nothing appended, and status says why
   const root = project();
   withRecords(root, { state: "" });
