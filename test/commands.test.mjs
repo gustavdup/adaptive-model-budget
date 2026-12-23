@@ -3,11 +3,11 @@
 // Temp folders only; every child process runs under safeEnv.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HOOK_COMMANDS, OWN_FILES, SAFE_FALLBACK, agentHook, hook, refresh } from "../skills/agent-budget/scripts/budget.mjs";
+import { HOOK_COMMANDS, OWN_FILES, SAFE_FALLBACK, agentHook, dropTemps, hook, refresh } from "../skills/agent-budget/scripts/budget.mjs";
 import { buildBudget, resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
 import { projectSlug } from "../skills/agent-budget/scripts/files.mjs";
 import { jobStatus } from "../skills/agent-budget/scripts/job.mjs";
@@ -146,6 +146,21 @@ test("hook-entry.mjs exits 0 silently on a late throw in budget.mjs", () => {
   assert.deepEqual([a.status, a.stdout, a.stderr], [0, "", ""]);
 });
 
+test("a late error once budget.main has taken over prints the fallback once, not twice (W3.3 m3)", async () => {
+  const dir = freshDir();
+  const pre = join(tmp(), "late.cjs");
+  writeFileSync(pre, 'setTimeout(() => { throw new Error("late"); }, 150);\n');
+  // stdin stays open, so the hook is still waiting for its input when the error comes.
+  const child = spawn(process.execPath, [ENTRY, "hook"], { env: safeEnv(dir, { NODE_OPTIONS: `--require ${JSON.stringify(pre)}` }), cwd: tmp(), stdio: ["pipe", "pipe", "pipe"] });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (err += d));
+  const code = await new Promise((res) => child.on("exit", res));
+  child.stdin.destroy();
+  assert.deepEqual([code, out, err], [0, `${SAFE_FALLBACK}\n`, ""]);
+});
+
 // ---------- fixture mode ----------
 
 test("fixture mode: an unknown name prints the fixed line and writes nothing", () => {
@@ -170,6 +185,28 @@ test("fixture mode never reaches the real folder, even with a reading there", ()
   assert.equal(r.status, 0);
   assert.doesNotMatch(r.stdout, /5h 40%/, "the real reading is not used");
   assert.deepEqual(readdirSync(dir).sort(), before);
+});
+
+test("fixture mode in the CLI: check prints the fixture line; no command reads, writes or fetches (W3.3 m6)", () => {
+  const parent = tmp();
+  const dir = join(parent, "model-budget");
+  const cwd = tmp();
+  mkdirSync(join(cwd, ".git"));
+  const env = { EVAL_MODEL_BUDGET_FIXTURE: "open" };
+  const entry = run(ENTRY, dir, ["hook"], { env });
+  for (const args of [["check"], []]) {
+    const r = run(BUDGET, dir, args, { env, cwd });
+    assert.deepEqual([r.status, r.stdout], [0, entry.stdout], args.join(" ") || "(none)");
+  }
+  assert.match(entry.stdout, /^Budget: /);
+  for (const args of [["refresh", "--force"], ["pause", "on"], ["progress-dir"], ["config", "set", "pace=off"], ["config", "init"], ["show"], ["doctor", "--check"], ["records", "init"], ["uninstall", "--yes"], ["job", "on"], ["cost"]]) {
+    const r = run(BUDGET, dir, args, { env, cwd });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "Budget test fixture mode: this command does nothing here.\n", ""], args.join(" "));
+  }
+  const bad = run(BUDGET, dir, ["check"], { env: { EVAL_MODEL_BUDGET_FIXTURE: "nope" }, cwd });
+  assert.deepEqual([bad.status, bad.stdout], [0, "Budget: unknown test fixture.\n"]);
+  assert.deepEqual(readdirSync(parent), [], "the config folder is never made");
+  assert.deepEqual(readdirSync(cwd), [".git"], "no .session folder");
 });
 
 // ---------- progress-dir ----------
@@ -230,7 +267,7 @@ test("refresh calls each module's onRefresh under the lock, with prev and ok", a
   let locked = null;
   const spy = { async onRefresh() { locked = existsSync(join(dir, "refresh.lock")); } };
   const fetch = async () => ({ ok: true, file: { version: 1, fetched_at: iso(NOW), five_hour: { used: 35, resets_at: iso(NOW + 100 * 60_000) }, seven_day: null, fable: null, last_error: null } });
-  const r = await refresh(dir, { force: true, now: () => NOW, fetch, modules: [fake(log, { throws: true }), spy, fake(log)] });
+  const r = await refresh(dir, { env: safeEnv(dir), force: true, now: () => NOW, fetch, modules: [fake(log, { throws: true }), spy, fake(log)] });
   assert.equal(r.ok, true);
   assert.equal(locked, true);
   assert.deepEqual(log, [["onRefresh", `${CTX_KEYS},ok,prev`.split(",").sort().join(","), true, 30], ["onRefresh", `${CTX_KEYS},ok,prev`.split(",").sort().join(","), true, 30]]);
@@ -272,9 +309,22 @@ test("OWN_FILES lists every 1.4.0 file, and uninstall removes them", () => {
   const dir = tmp();
   for (const f of files.filter((f) => f !== "progress")) writeFileSync(join(dir, f), "{}");
   mkdirSync(join(dir, "progress", "x-12345678"), { recursive: true });
+  writeFileSync(join(dir, "grace.json.4242.tmp"), "{"); // left by a killed run (W3.3 m11)
   const r = cli(dir, "uninstall", "--yes");
   assert.equal(r.status, 0);
   assert.equal(existsSync(dir), false);
+});
+
+test("dropTemps removes our own old temp files only (W3.3 m11)", () => {
+  const dir = tmp();
+  const names = ["limits.json.12.tmp", "grace.json.99.tmp", "costs.json.7.tmp", "other.json.12.tmp", "limits.json.tmp", "notes.txt"];
+  for (const n of names) writeFileSync(join(dir, n), "x");
+  const old = new Date(Date.now() - 2 * 3_600_000);
+  for (const n of names.filter((n) => n !== "costs.json.7.tmp")) utimesSync(join(dir, n), old, old);
+  dropTemps(dir);
+  assert.deepEqual(readdirSync(dir).sort(), ["costs.json.7.tmp", "limits.json.tmp", "notes.txt", "other.json.12.tmp"], "a fresh one (a live writer) stays");
+  dropTemps(dir, 0);
+  assert.deepEqual(readdirSync(dir).sort(), ["limits.json.tmp", "notes.txt", "other.json.12.tmp"]);
 });
 
 test("HOOK_COMMANDS names every hook command", () => {

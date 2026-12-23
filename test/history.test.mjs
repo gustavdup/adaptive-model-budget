@@ -392,9 +392,9 @@ const fakeFetch = (used, at) => async () => ({ ok: true, file: { version: 1, fet
 test("refresh records each good reading in history.json, compact and private", async () => {
   const dir = tmp();
   let t = MON14;
-  await refresh(dir, { force: true, now: () => t, fetch: fakeFetch(20, t) });
+  await refresh(dir, { env: safeEnv(dir), force: true, now: () => t, fetch: fakeFetch(20, t) });
   t += H;
-  await refresh(dir, { force: true, now: () => t, fetch: fakeFetch(23, t) });
+  await refresh(dir, { env: safeEnv(dir), force: true, now: () => t, fetch: fakeFetch(23, t) });
   const h = loadHistory(dir);
   assert.equal(h.last.used, 23);
   assert.equal(h.current.v.reduce((s, x) => s + x, 0), 3);
@@ -405,7 +405,7 @@ test("refresh records each good reading in history.json, compact and private", a
 
 test("a failed check records nothing", async () => {
   const dir = tmp();
-  await refresh(dir, { force: true, now: () => MON14, fetch: async () => ({ ok: false, file: { version: 1, fetched_at: null, five_hour: null, seven_day: null, fable: null, last_error: { at: iso(MON14), message: "x" } } }) });
+  await refresh(dir, { env: safeEnv(dir), force: true, now: () => MON14, fetch: async () => ({ ok: false, file: { version: 1, fetched_at: null, five_hour: null, seven_day: null, fable: null, last_error: { at: iso(MON14), message: "x" } } }) });
   assert.equal(readdirSync(dir).includes("history.json"), false);
 });
 

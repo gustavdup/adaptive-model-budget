@@ -394,7 +394,7 @@ test("show lists the new settings and the pause and cost modules' lines", () => 
   };
   const text = showText(dir, NOW, { mods, jobState: noJob });
   assert.match(text, /^Parallel agents: at most 4 at once \(fanout\), shared by every Claude Code session on this machine\.$/m);
-  assert.match(text, /^Pause near the 5h limit: on at 92 % \(limit_auto_pause_at 85, raised to thresholds\.out\)/m);
+  assert.doesNotMatch(text, /^Pause near the 5h limit/m, "D9: the pause setting is shown once, by the pause module");
   assert.match(text, /^Session records: on /m);
   assert.match(text, /^Pause: not active\.$/m);
   assert.match(text, /^Cost per agent kind: none measured yet\.$/m);
@@ -403,7 +403,9 @@ test("show lists the new settings and the pause and cost modules' lines", () => 
 
 test("show works with the real stubs and with throwing or async showLines", () => {
   const dir = freshDir();
-  assert.match(showText(dir, NOW, { jobState: noJob }), /^Pause near the 5h limit: ask at 95 % \(ask:/m);
+  const real = showText(dir, NOW, { jobState: noJob });
+  assert.match(real, /^Pause: ask at 95 % of the 5h limit \(ask:/m);
+  assert.equal(real.match(/^Pause/gm).length, 1, "D9: one pause setting line");
   const mods = { ...MODULES, pause: { showLines: () => { throw new Error("x"); } }, costs: { showLines: async () => ["late"] } };
   const text = showText(dir, NOW, { mods, jobState: noJob });
   assert.doesNotMatch(text, /late|Error/);
@@ -419,7 +421,7 @@ test("show says only the setting for limit_auto_pause=off, with no level", () =>
   const dir = freshDir();
   writeAtomic(join(dir, "config.json"), fullConfig(resolveConfig({ limit_auto_pause: "off" })));
   const text = showText(dir, NOW, { jobState: noJob });
-  assert.match(text, /^Pause near the 5h limit: off \(ask:/m);
+  assert.match(text, /^Pause: off \(subagents are never paused near the 5h limit\)\.$/m);
   assert.doesNotMatch(text, /off at \d+ %/);
 });
 
@@ -481,6 +483,10 @@ test("stripInput drops prompt text, agent prompts and reports, keeps ids, status
   assert.equal(raw.prompt, "P", "the original is not changed");
   for (const bad of [null, [1], "x", 5]) assert.equal(stripInput(bad), null);
   assert.deepEqual(stripInput({ tool_input: "x" }), { tool_input: "x" });
+  // A background agent's completion notice (W3.1 F3): only a flag is left, never the text.
+  assert.deepEqual(stripInput({ session_id: "s", prompt: "<task-notification>\n<task-id>x</task-id>" }), { session_id: "s", task_notification: true });
+  assert.deepEqual(stripInput({ session_id: "s", prompt: "please <task-notification>" }), { session_id: "s" }, "prefix only");
+  assert.deepEqual(stripInput({ session_id: "s", task_notification: true }), { session_id: "s" }, "never taken from the input itself");
 });
 
 test("the hook CLI strips the prompt before any module sees it", () => {

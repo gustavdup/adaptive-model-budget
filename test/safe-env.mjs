@@ -7,7 +7,11 @@
 // - MODEL_BUDGET_NO_JOB=1, so job.mjs starts no process at all. On Windows an empty PATH does not
 //   hide system tools, so this is the real guard. Tests that drive the fake crontab clear it on purpose;
 // - CLAUDE_CONFIG_DIR points into the temp HOME, so no real transcripts are read.
-// Importing this file has no side effects beyond cleaning up its own temp folders on exit.
+// Importing this file has two side effects beyond cleaning up its own temp folders on exit: it points
+// this test process's own CLAUDE_CONFIG_DIR at an empty temp folder, and moves its working folder to
+// another (PROCESS_CWD). So an in-process call that falls
+// back to process.env (refresh, a module's onRefresh) can never read the real ~/.claude/projects.
+// Each such call should still pass `env: safeEnv(dir)`; test/guard.test.mjs checks both.
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
@@ -15,7 +19,14 @@ import assert from "node:assert/strict";
 
 const made = [];
 process.on("exit", () => {
-  for (const d of made) rmSync(d, { recursive: true, force: true });
+  try {
+    process.chdir(tmpdir()); // Windows cannot remove the working folder
+  } catch {}
+  for (const d of made) {
+    try {
+      rmSync(d, { recursive: true, force: true });
+    } catch {}
+  }
 });
 
 /** A temp folder that is removed when the test process exits. */
@@ -24,6 +35,18 @@ export function tempDir(prefix = "model-budget-test-") {
   made.push(d);
   return d;
 }
+
+/** The temp folder this process's CLAUDE_CONFIG_DIR points at (set on import). */
+export const PROCESS_CLAUDE_DIR = join(tempDir("model-budget-claude-"), ".claude");
+process.env.CLAUDE_CONFIG_DIR = PROCESS_CLAUDE_DIR;
+
+/**
+ * This test process also works in an empty temp folder (set on import). A hook run with no cwd of its
+ * own (a child without `cwd`, an in-process hook with no input) then sees that folder, never the
+ * checkout, so the pause's tidy-up can never remove the repo's own `.session/agents/PAUSE`.
+ */
+export const PROCESS_CWD = tempDir("model-budget-cwd-");
+process.chdir(PROCESS_CWD);
 
 export function safeEnv(dir, extra = {}) {
   const home = tempDir("model-budget-home-");

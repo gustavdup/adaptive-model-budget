@@ -13,12 +13,11 @@
 //                                       continued agent (same id, same transcript) counts only its increase
 // `t` is epoch seconds. costs.json keeps the measured kinds, the calibration and its working state.
 
-import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendLine, readJson, renameRetry, shortHash, writeAtomic, READ_CAP } from "./files.mjs";
 import { priceOf, usdOf as priceUsd } from "./prices.mjs";
-import { projectsDir, usageFromLine } from "./transcripts.mjs";
+import { MAX_FILE_BYTES, projectsDir, readLines, usageFromLine } from "./transcripts.mjs";
 import { buildBudget, sameReset } from "./core.mjs";
 
 // ---------- constants ----------
@@ -53,6 +52,12 @@ const MAX_RD = 34;
 const MAX_AG = 40;
 /** Log rules: unjoined lines are kept this long; a cost with no kind line is joined as "any" after JOIN_ANY_S. */
 const LOG_KEEP_S = 6 * 60 * 60;
+/**
+ * "done" lines stay longer, so an agent continued hours later counts only its increase (W3.3 m12):
+ * 3 days, the newest DONE_MAX only, so they fit the log's 16 KB read with room for the rest.
+ */
+const DONE_KEEP_S = 3 * 24 * 60 * 60;
+const DONE_MAX = 30;
 const JOIN_ANY_S = 30 * 60;
 /** A stop with no usage yet is retried at this many refreshes, then dropped. */
 export const STOP_TRIES = 3;
@@ -103,6 +108,8 @@ const TS_RE = /"timestamp":"([^"]{10,40})"/;
 
 /** Keys remembered per file for the growing-repeat rule (as the transcript scan does). */
 const MEMORY_KEYS = 64;
+/** The most time one agent transcript read may take. Past it, the agent is priced in a later refresh. */
+const AGENT_READ_MS = 20_000;
 
 /**
  * Stream one agent transcript with the injected parser (`usageFromLine`): tokens per model, priced.
@@ -113,24 +120,23 @@ const MEMORY_KEYS = 64;
  * (ms) or null. `minAfter` is the minutes from the first line after `after` (ms) to the last usage: the
  * active time of a continued agent. `usdOf` is injectable for tests; it defaults to the price table.
  */
-export async function agentCost(path, parse, { usdOf = priceUsd, after = null } = {}) {
+export async function agentCost(path, parse, { usdOf = priceUsd, after = null, clock = Date.now } = {}) {
   if (typeof path !== "string" || typeof parse !== "function") return null;
   const perModel = new Map();
   const memory = new Map();
   let first = null;
   let firstAfter = null;
   let last = null;
-  const ok = await new Promise((resolve) => {
-    let stream;
-    try {
-      stream = createReadStream(path, { encoding: "utf8" });
-    } catch {
-      return resolve(false);
-    }
-    stream.on("error", () => resolve(false));
-    const rl = createInterface({ input: stream, crlfDelay: Infinity });
-    rl.on("error", () => resolve(false));
-    rl.on("line", (line) => {
+  // Line by line with the scan's line cap (a longer line is dropped, never built), a file-size cap and
+  // a time limit. A file over the cap, or one not read to its end, is unreadable for now.
+  try {
+    if (statSync(path).size > MAX_FILE_BYTES) return null;
+  } catch {
+    return null;
+  }
+  const ok = await readLines(
+    path,
+    (line) => {
       if (first === null || (after !== null && firstAfter === null)) {
         const m = TS_RE.exec(line);
         const ts = m ? timeOf(m[1]) : null;
@@ -175,9 +181,10 @@ export async function agentCost(path, parse, { usdOf = priceUsd, after = null } 
         memory.set(key, seen);
         if (memory.size > MEMORY_KEYS) memory.delete(memory.keys().next().value);
       }
-    });
-    rl.on("close", () => resolve(true));
-  });
+    },
+    clock() + AGENT_READ_MS,
+    clock,
+  );
   if (!ok) return null;
   let usd = 0;
   let tok = 0;
@@ -344,8 +351,8 @@ export function parseLog(text) {
 /**
  * Join "kind" and "cost" lines by id, in either order. Returns:
  * - joined: [{ id, role, model, usd, min, tok, t }], one per cost line;
- * - keep: the lines to keep (unjoined kinds and costs, stops, done lines, prompts), each under 6
- *   hours old, prompts closer than a minute apart kept as one;
+ * - keep: the lines to keep (unjoined kinds and costs, stops, prompts), each under 6 hours old,
+ *   prompts closer than a minute apart kept as one; done lines under 3 days old, the newest 30;
  * - prompts: prompt times (epoch seconds); stops: the pending stop lines.
  * A cost for an agent already counted (a "done" line with its role) joins at once with that role: it
  * is a continued agent's increase. A cost with no kind line after 30 minutes is joined as role "any".
@@ -358,7 +365,7 @@ export function joinAgentLog(lines, nowMs) {
   const stops = new Map();
   const done = new Map();
   for (const o of lines) {
-    if (!validLine(o) || now - o.t > LOG_KEEP_S) continue;
+    if (!validLine(o) || now - o.t > (o.e === "done" ? DONE_KEEP_S : LOG_KEEP_S)) continue;
     if (o.e === "kind") kinds.set(o.id, o);
     else if (o.e === "cost") costs.push(o);
     else if (o.e === "stop") stops.set(o.id, o);
@@ -386,7 +393,7 @@ export function joinAgentLog(lines, nowMs) {
   }
   for (const k of kinds.values()) keep.push(k);
   for (const st of stops.values()) keep.push(st);
-  for (const d of done.values()) keep.push(d);
+  for (const d of [...done.values()].sort((a, b) => b.t - a.t).slice(0, DONE_MAX)) keep.push(d);
   keep.sort((a, b) => a.t - b.t);
   return { joined, keep, prompts: prompts.map((p) => p.t), stops: [...stops.values()] };
 }
@@ -600,17 +607,33 @@ export function dropFiles(dir) {
  * found by the short hashes of the project and session folder names. null when gone.
  */
 export function findAgentFile(projects, stop) {
+  // Links are never followed: each folder and the file itself must be real (as the rhythm scan).
+  const isDir = (p) => {
+    try {
+      return lstatSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const isFile = (p) => {
+    try {
+      return lstatSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
   try {
-    const proj = readdirSync(projects).find((n) => shortHash(n) === stop.p);
+    const proj = readdirSync(projects, { withFileTypes: true }).find((d) => d.isDirectory() && shortHash(d.name) === stop.p);
     if (!proj) return null;
-    const sess = readdirSync(join(projects, proj), { withFileTypes: true }).find((d) => d.isDirectory() && shortHash(d.name) === stop.s);
+    const sess = readdirSync(join(projects, proj.name), { withFileTypes: true }).find((d) => d.isDirectory() && shortHash(d.name) === stop.s);
     if (!sess) return null;
-    const sub = join(projects, proj, sess.name, "subagents");
+    const sub = join(projects, proj.name, sess.name, "subagents");
+    if (!isDir(sub)) return null;
     const name = `agent-${stop.id}.jsonl`;
-    if (existsSync(join(sub, name))) return join(sub, name);
+    if (isFile(join(sub, name))) return join(sub, name);
     const wf = join(sub, "workflows");
-    if (!existsSync(wf)) return null;
-    for (const d of readdirSync(wf)) if (existsSync(join(wf, d, name))) return join(wf, d, name);
+    if (!isDir(wf)) return null;
+    for (const d of readdirSync(wf, { withFileTypes: true })) if (d.isDirectory() && isFile(join(wf, d.name, name))) return join(wf, d.name, name);
     return null;
   } catch {
     return null;
@@ -674,6 +697,7 @@ async function settleStops(lines, nowMs, { parse, usdOf, projects, flags = {} })
  */
 export async function onRefresh(ctx, opts = {}) {
   const dir = ctx.dir;
+  if (ctx.cfg?.enabled === "off") return; // a forced refresh with the budget off reads and writes nothing here
   if (!transcriptsOn(ctx)) {
     dropFiles(dir);
     return;
@@ -709,14 +733,16 @@ function buildModel(ctx) {
 
 /**
  * Handler: { extra: { slotsFor }, said }. Also notes a "prompt" event (transcripts=on, user prompts
- * only), which voids calibration spans the main session spent in.
+ * only, not a background agent's `<task-notification>`), which voids calibration spans the main
+ * session spent in.
  * slotsFor({ used, resetsInMin, mode, cap, build }) sizes for build agents; `build` is the build role's
  * model when the caller has it, else it is worked out here.
  */
 export function onHook(ctx) {
   const on = transcriptsOn(ctx);
   const input = ctx.input;
-  if (on && input?.hook_event_name === "UserPromptSubmit" && typeof input.session_id === "string" && input.session_id) {
+  // A background agent's completion notice also fires UserPromptSubmit: it is not the user, so no event.
+  if (on && input?.hook_event_name === "UserPromptSubmit" && input.task_notification !== true && typeof input.session_id === "string" && input.session_id) {
     try {
       appendLine(logPath(ctx.dir), { t: nowS(ctx.nowMs ?? Date.now()), e: "prompt", s: shortHash(input.session_id) });
     } catch {}

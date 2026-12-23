@@ -3,6 +3,7 @@
 // a test checks that a missing git gives no answer (the CLI runs under safeEnv, with an empty PATH).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -75,6 +76,8 @@ test("the window: env, then hook input, then the model table, then 200k, and 1M 
   assert.equal(R.windowFor("claude-test-1", { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "x" }, { context_window: { context_window_size: 500_000 } }, 10), 500_000);
   assert.equal(R.windowFor("claude-sonnet-5-5", {}, null, 10), 1_000_000, "T5: Sonnet 5.5 has 1M");
   assert.equal(R.windowFor("claude-opus-9[1m]", {}, null, 10), 1_000_000);
+  // W3.3 m13: dated and cloud ids of a 1M model.
+  for (const id of ["claude-sonnet-5-5-20261101", "us.anthropic.claude-sonnet-5-5-v1:0", "claude-sonnet-5-5@20261101"]) assert.equal(R.windowFor(id, {}, null, 10), 1_000_000, id);
   assert.equal(R.windowFor("claude-unknown", {}, null, 10), 200_000);
   assert.equal(R.windowFor(null, {}, null, 250_000), 1_000_000, "an unknown model past 200k has 1M");
   assert.equal(R.windowFor("claude-unknown", { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" }, null, 250_000), 200_000, "the env value is trusted");
@@ -262,7 +265,7 @@ test("reinjectText stays under its cap with huge files, and strips control chara
   assert.doesNotMatch(t, /LAST-LINE/);
   assert.equal(R.readHead(join(top, ".session", "RESUME.md"), 10), "\u001b[31mFIRST");
   assert.equal(R.readHead(join(top, "missing")), null);
-  assert.ok(R.START_CAP < 2000, "T7: SessionStart output over about 2,000 characters is cut");
+  assert.equal(R.START_CAP, 8000, "W3.1: 9,000 characters were kept whole, 12,000 were cut");
 });
 
 // ---------- checkpoints ----------
@@ -526,14 +529,15 @@ test("R1.7-1: a linked .session or linked record file is never read or appended 
 test("R1.7-1 and 9: git is asked about the whole .session folder in any case, and its answers are read", () => {
   assert.deepEqual(R.gitArgs("/r"), ["-C", "/r", "ls-files", "--", ":(icase).session"]);
   const calls = [];
-  const run = (out) => (cmd, args, opts) => (calls.push([cmd, args, opts.timeout]), out);
+  const run = (out) => (cmd, args, opts) => (calls.push([cmd, args, opts.timeout, opts.cwd]), out);
   assert.equal(R.gitTracked("/r", run(".session/resume.md\n")), "tracked");
   assert.equal(R.gitTracked("/r", run(".session\n")), "tracked", "a tracked link or submodule");
   assert.equal(R.gitTracked("/r", run("")), "untracked");
   assert.equal(R.gitTracked("/r", () => {
     throw new Error("not a repo");
   }), null);
-  assert.deepEqual(calls[0], ["git", ["-C", "/r", "ls-files", "--", ":(icase).session"], 1000]);
+  // W3.3 m10: started from the temp folder, never the project, so no project git.exe runs on Windows.
+  assert.deepEqual(calls[0], ["git", ["-C", "/r", "ls-files", "--", ":(icase).session"], 1000, tmpdir()]);
   // tracked or no answer: nothing read back, nothing appended, and status says why
   const root = project();
   withRecords(root, { state: "" });

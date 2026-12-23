@@ -23,11 +23,11 @@
 // budget.json, history.json. Folder 0700, files 0600, written with a temp file and rename.
 
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, VERSION, pauseLevel, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
+import { DEFAULT_EFFORT, DEFAULT_ROLES, DELEGATE, VERSION, EFFORTS, ENABLED, FANOUT_MAX, FANOUT_MIN, LIMIT_AUTO_PAUSE, OFF_LINE, MODES, NEAR_RESET_MIN, PACE, PAUSE_AT_MAX, PAUSE_AT_MIN, PACE_LOOSER, PACE_TIGHTER, PACE_TIGHTER_PATTERN, RECORDS, ROLES, TRANSCRIPTS, WHEN_OUT, buildBudget, clean, effortFor, fullConfig, longUntil, needsRefresh, pacedWindows, paceSource, parseLimits, resolveConfig, rolesFor, rolesText, spareWindows, validModel } from "./core.mjs";
 import { fetchLimits, findClaude } from "./fetch.mjs";
 import { MIN_WEEKS, goodWeeks, parseHistory, recordReading } from "./history.mjs";
 import { scanTranscripts } from "./transcripts.mjs";
@@ -38,13 +38,16 @@ import * as costs from "./costs.mjs";
 import * as pause from "./pause.mjs";
 import * as records from "./records.mjs";
 import * as doctor from "./doctor.mjs";
+import { FIXTURES, fixtureFor } from "./fixtures.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 export const OWN_FILES = [
   "config.json", "limits.json", "budget.json", "history.json", "agent-hook.json", "refresh.lock", "run.log", "bin",
   // 1.4.0
-  "agents.log", "costs.json", "pause.json", "grace.json", "records.json", "seen.json", "sessions.json", "sessions.lock", "empty-mcp.json", "progress",
+  "agents.log", "costs.json", "pause.json", "grace.json", "records.json", "seen.json", "sessions.json", "sessions.lock", "grace.lock", "empty-mcp.json", "progress",
 ];
+/** A temp file of one of ours older than this is left from a killed run, and refresh removes it. */
+const TEMP_MAX_AGE_MS = 3_600_000;
 /** The agent hook gives the same news again only after this long, so a fan-out does not repeat it. */
 const HOOK_REPEAT_MS = 10 * 60_000;
 /** The transcript scan runs at most this often, and only in a background refresh. */
@@ -103,6 +106,27 @@ function recordHistory(dir, file, nowMs) {
 }
 
 /** Keep run.log private and small. It is cut in place, because the job writes to it in append mode. */
+/**
+ * Remove temp files a killed run left behind (`<own file>.<pid>.tmp`, W3.3 m11): only names from
+ * OWN_FILES, only plain files, only when older than `minAgeMs` (a live writer's file is seconds old).
+ */
+export function dropTemps(dir, minAgeMs = TEMP_MAX_AGE_MS, nowMs = Date.now()) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const m = /^(.+)\.\d+\.tmp$/.exec(n);
+    if (!m || !OWN_FILES.includes(m[1])) continue;
+    try {
+      const st = lstatSync(join(dir, n));
+      if (st.isFile() && nowMs - st.mtimeMs >= minAgeMs) rmSync(join(dir, n), { force: true });
+    } catch {}
+  }
+}
+
 export function tidyLog(dir) {
   const p = join(dir, "run.log");
   try {
@@ -250,11 +274,15 @@ async function hookInput() {
 /**
  * The hook input without the text no module needs: the user's prompt, the agent's prompt and report,
  * the last assistant message. So no module can log them by mistake. `tool_input.description` stays
- * (the role tag). Returns an object or null.
+ * (the role tag). A prompt that is a background agent's completion notice (it starts with
+ * `<task-notification>`, W3.1 F3) leaves only `task_notification: true`. Returns an object or null.
  */
+export const TASK_NOTICE = "<task-notification>";
 export function stripInput(v) {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const out = { ...v };
+  delete out.task_notification;
+  if (typeof v.prompt === "string" && v.prompt.startsWith(TASK_NOTICE)) out.task_notification = true;
   delete out.prompt;
   delete out.last_assistant_message;
   for (const k of ["tool_input", "tool_response"]) {
@@ -292,6 +320,14 @@ function guardHook(cmd) {
     } catch {}
     process.exit(0);
   };
+  // One owner: hook-entry.mjs's own last-resort listeners step aside, so the fallback prints once.
+  try {
+    const entryBail = globalThis[Symbol.for("model-budget.entry-bail")];
+    if (typeof entryBail === "function") {
+      process.off("uncaughtException", entryBail);
+      process.off("unhandledRejection", entryBail);
+    }
+  } catch {}
   process.on("uncaughtException", bail);
   process.on("unhandledRejection", bail);
 }
@@ -329,7 +365,8 @@ const isOff = (dir) => loadConfig(dir).enabled === "off";
 
 /**
  * Fetch when needed (or forced). Returns { ran, ok, budget }. With the budget off, only a forced
- * check fetches (an explicit command): the hook's spawn and the job run without --force.
+ * check fetches. The CLI never forces a background run (`--quiet`: the hook's spawn and the job)
+ * while off, so only an explicit `refresh --force` or `doctor --check` checks then.
  */
 export async function refresh(dir, { force = false, now = () => Date.now(), fetch = fetchLimits, env = process.env, scan = false, scanner = scanTranscripts, modules = FEATURES } = {}) {
   const p = paths(dir);
@@ -356,6 +393,7 @@ export async function refresh(dir, { force = false, now = () => Date.now(), fetc
     }
     writeAtomic(p.limits, file);
     tidyLog(dir);
+    dropTemps(dir);
     // The feature modules, still under the lock. Each writes only its own files.
     try {
       const ctx = makeCtx(dir, { nowMs: now(), env, limits: parseLimits(file) });
@@ -450,6 +488,7 @@ export function agentHook(dir, { nowMs = Date.now(), spawnRefresh = defaultSpawn
 
 function defaultSpawn() {
   const child = spawn(process.execPath, [SELF, "refresh", "--quiet"], { detached: true, stdio: "ignore", env: process.env, windowsHide: true });
+  child.on("error", () => {}); // a spawn failure (EAGAIN, EMFILE) is no late error
   child.unref();
 }
 
@@ -505,9 +544,7 @@ export function showText(dir, nowMs = Date.now(), { mods = MODULES, jobState = j
     else if (w && w.pace !== null && w.pace !== undefined) out.push(`  ${label}: ${w.used} % used, on pace for ${w.pace} % at the reset${w.mode !== w.used_mode ? ` (${w.used_mode} by % used, ${w.mode} by pace)` : ""}.`);
   }
   out.push(`Parallel agents: at most ${cfg.fanout} at once (fanout), shared by every Claude Code session on this machine.`);
-  const level = pauseLevel(cfg);
-  const at = cfg.limit_auto_pause === "off" ? "" : ` at ${level} %${level !== cfg.limit_auto_pause_at ? ` (limit_auto_pause_at ${cfg.limit_auto_pause_at}, raised to thresholds.out)` : ""}`;
-  out.push(`Pause near the 5h limit: ${cfg.limit_auto_pause}${at} (ask: ask you once whether to pause the subagents; on: pause them without asking; off: never pause, only advise).`);
+  // The pause setting is shown once, by the pause module's own lines below (D9).
   out.push(`Session records: ${cfg.records} (on: nudge to update the session record as the context fills, and help after a compaction).`);
   out.push("", "Roles. Plan, build, review and final check follow the Fable mode, or the weekly mode once that is tight or worse and further along. Mechanical follows the weekly mode.");
   if (b.roles) out.push(`Now: ${rolesText(b.roles, b.effort)}`);
@@ -713,8 +750,40 @@ export async function runHook(cmd, dir, { input = null, nowMs = Date.now(), mods
   }
 }
 
+/** The fixed lines of fixture mode (EVAL_MODEL_BUDGET_FIXTURE set). */
+export const FIXTURE_UNKNOWN = "Budget: unknown test fixture.";
+export const FIXTURE_REFUSED = "Budget test fixture mode: this command does nothing here.";
+
+/** A fixture's line, built with its fixed clock, or FIXTURE_UNKNOWN. Never reads or writes a file. */
+export function fixtureLine(name) {
+  try {
+    if (typeof name !== "string" || !Object.hasOwn(FIXTURES, name)) return FIXTURE_UNKNOWN;
+    const f = fixtureFor(name);
+    const line = buildBudget(f.limits, f.config, f.nowMs, f.history ?? null, f.extra ?? {}).line;
+    return typeof line === "string" && line ? clean(line) : FIXTURE_UNKNOWN;
+  } catch {
+    return FIXTURE_UNKNOWN;
+  }
+}
+
+/**
+ * The CLI in fixture mode (an eval): nothing reads or writes the config folder and nothing fetches.
+ * `check` (and `hook`) print the fixture's line; the other hook commands print nothing; every other
+ * command prints FIXTURE_REFUSED. Always exit 0, so the case runs on.
+ */
+function fixtureMain(cmd, rest, name) {
+  if ((cmd === "check" || cmd === "hook") && rest.length === 0) console.log(fixtureLine(name));
+  else if (!HOOK_COMMANDS.includes(cmd)) console.log(FIXTURE_REFUSED);
+  return 0;
+}
+
 /** Run the CLI. Returns the exit code. hook-entry.mjs calls this for every hook command. */
 export async function main(argv) {
+  // Fixture mode first, before any path is worked out (W3.3 m6): the eval never reaches the real folder.
+  if (process.env.EVAL_MODEL_BUDGET_FIXTURE !== undefined) {
+    const [fcmd = "check", ...frest] = argv;
+    return fixtureMain(fcmd, frest, process.env.EVAL_MODEL_BUDGET_FIXTURE);
+  }
   const dir = configDir();
   const [cmd = "check", ...rest] = argv;
   const flag = (f) => rest.includes(f);
@@ -812,7 +881,10 @@ export async function main(argv) {
     case "refresh": {
       only("--force", "--quiet");
       // --quiet is the background run (the hook's spawn and the job): only it may scan transcripts.
-      const r = await refresh(dir, { force: flag("--force"), scan: flag("--quiet") });
+      // Switched off, a background run never fetches, even the job's `refresh --force --quiet`. Only an
+      // interactive `refresh --force` checks while off.
+      const force = flag("--force") && !(flag("--quiet") && isOff(dir));
+      const r = await refresh(dir, { force, scan: flag("--quiet") });
       const stamp = new Date().toISOString();
       if (r.off) {
         // Switched off: a plain refresh does nothing. With --force it checks as usual, and the line is the off line.
@@ -905,6 +977,7 @@ export async function main(argv) {
       pause.clearPauseFiles(dir); // PAUSE files in progress folders outside this one
       // Delete only our own files, never the whole folder: MODEL_BUDGET_DIR may point somewhere shared.
       for (const f of OWN_FILES) rmSync(join(dir, f), { recursive: true, force: true });
+      dropTemps(dir, 0);
       try {
         rmdirSync(dir);
       } catch {}

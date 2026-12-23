@@ -387,7 +387,11 @@ function hooksRow(h, version, enabled, plugin) {
   const text = `last run (to 10 min): ${parts.join(", ")}.`;
   if (!h.seen.hook) {
     if (plugin === null && !HOOK_NAMES.some((n) => h.seen[n])) return row("hooks", "ok", `${text} No plugin.json beside the scripts: a skill copied on its own has no hooks, and that is fine.`);
-    return row("hooks", "warn", text, "the prompt hook has never run: enable the plugin (/plugin), restart Claude Code, and use Claude Code 2.1.301 or newer.");
+    // No stamp at all: often `node` is missing from the PATH Claude Code starts with. Every hook then
+    // fails open with nothing shown, and the pause does nothing (W3.1 F2).
+    const none = !HOOK_NAMES.some((n) => h.seen[n]);
+    const fix = "the prompt hook has never run: enable the plugin (/plugin), restart Claude Code, and use Claude Code 2.1.301 or newer.";
+    return row("hooks", "warn", text, none ? `${fix} If it still never runs, check that \`node\` is on the PATH Claude Code starts with: without it every hook fails silently, and the pause does nothing.` : fix);
   }
   // Only the prompt hook decides: it runs on every prompt. The others can keep an old stamp for days.
   const more = [];
@@ -397,7 +401,7 @@ function hooksRow(h, version, enabled, plugin) {
   }
   if (!h.seen["agent-start"]) more.push("agent-start never: normal until a subagent runs.");
   if (enabled === "off") more.push("gate: it does not run while the budget is off.");
-  else if (!h.seen.gate) more.push("gate never: it records only tool calls inside subagents.");
+  else if (!h.seen.gate) more.push("gate never: it records only tool calls inside subagents, and never with limit_auto_pause=off.");
   if (h.seen.hook.v && h.seen.hook.v !== version) return row("hooks", "warn", `${text} The prompt hook last ran ${h.seen.hook.v}.`, "restart Claude Code so the hooks run the new scripts (just after an update, the stamp can lag up to 10 min).", more);
   return row("hooks", "ok", text, null, more);
 }

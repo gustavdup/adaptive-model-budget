@@ -116,6 +116,7 @@ test("an empty folder: no reading, no hooks yet, modes fine, no locks", () => {
   assert.match(rowOf(rows, "reading").text, /no reading yet/);
   assert.equal(rowOf(rows, "hooks").level, "warn");
   assert.match(rowOf(rows, "hooks").fix, /never run/);
+  assert.match(rowOf(rows, "hooks").fix, /`node` is on the PATH Claude Code starts with/, "W3.1 F2: no stamp at all names node");
   assert.equal(rowOf(rows, "locks").text, "none held.");
   if (!NO_MODES) assert.equal(rowOf(rows, "modes").level, "ok");
 });
@@ -265,7 +266,7 @@ test("hooks: last runs from seen.json; an older version warns", () => {
   const h = rowOf(rowsFor(dir), "hooks");
   assert.equal(h.level, "ok");
   assert.match(h.text, /hook 3 min ago, agent-hook 1 h 30 min ago, agent-start never/);
-  assert.ok(h.more.some((m) => /gate never/.test(m)));
+  assert.ok(h.more.some((m) => /gate never: .*never with limit_auto_pause=off/.test(m)));
   assert.equal(HOOK_NAMES.length, 7);
   const old = folder({ "seen.json": { hook: { at: at(3), v: "1.3.0", dir: "/p" } } });
   assert.equal(rowOf(rowsFor(old), "hooks").level, "warn");

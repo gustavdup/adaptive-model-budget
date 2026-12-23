@@ -214,8 +214,8 @@ export function excludePath(cwd, line = ".session/") {
   const g = gitDirs(cwd);
   if (!g) return null;
   const path = join(g.commonDir, "info", "exclude");
-  const cur = existsSync(path) ? readSmall(path, 256 * 1024) : "";
-  if (cur === null) return path; // too big or unreadable: leave it alone
+  const cur = existsSync(path) ? readSmall(path, READ_CAP) : "";
+  if (cur === null) return path; // over the 16 KB read cap or unreadable: leave it alone
   const has = cur.split(/\r?\n/).some((l) => l.trim() === line || l.trim() === `/${line}`);
   if (!has) {
     mkdirSync(dirname(path), { recursive: true });

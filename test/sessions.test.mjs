@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
@@ -186,7 +186,8 @@ test("a foreground return removes the agent; async_launched does not", () => {
   stamp(dir, "agent-call", { agent_id: "nested-parent", tool_response: { agentId: "fg", status: "completed" } });
   const live = () => Object.entries(agents(dir)).filter(([, v]) => v > 0).map(([k]) => k);
   assert.deepEqual(live(), [H("bg")]);
-  assert.ok(agents(dir)[H("fg")] < 0, "a marker for its late stop");
+  assert.ok(!(H("fg") in agents(dir)), "no tombstone");
+  assert.ok(read(dir).s[H("sess-A")].r[H("fg")] > 0, "an ended marker for its late stop");
   // A return for an unknown agent leaves nothing.
   stamp(dir, "agent-call", { tool_response: { agentId: "zz", status: "completed" } });
   assert.ok(!(H("zz") in agents(dir)));
@@ -205,6 +206,33 @@ test("every order of start, stop and return ends clean; a continued agent counts
     stamp(dir, "start", { agent_id: "A" }, NOW + MIN);
     assert.ok(agents(dir)[H("A")] > 0, `continued after ${order.join(",")}`);
   }
+});
+
+test("a continued agent counts after a lost stop or a stop sent twice (W3.3 m8)", () => {
+  const live = (dir) => othersView(parseSessions(read(dir)), null, NOW + 3 * MIN).agents;
+  // (a) start, foreground return, the async stop is lost, continued within 10 minutes.
+  const a = cfgDir();
+  stamp(a, "start", { agent_id: "A" });
+  stamp(a, "agent-call", { tool_response: { agentId: "A", status: "completed" } }, NOW + 1000);
+  stamp(a, "start", { agent_id: "A" }, NOW + 2 * MIN);
+  assert.equal(live(a), 1, "(a) counted");
+  // (b) start, stop, the same stop again 2 s later, continued within 10 minutes.
+  const b = cfgDir();
+  stamp(b, "start", { agent_id: "B" });
+  stamp(b, "stop", { agent_id: "B" }, NOW + 1000);
+  stamp(b, "stop", { agent_id: "B" }, NOW + 3000);
+  assert.ok(!(H("B") in agents(b)), "(b) no tombstone from the second stop");
+  stamp(b, "start", { agent_id: "B" }, NOW + 2 * MIN);
+  assert.equal(live(b), 1, "(b) counted");
+  // A true stop before its start still swallows the start.
+  const c = cfgDir();
+  stamp(c, "stop", { agent_id: "C" });
+  stamp(c, "start", { agent_id: "C" }, NOW + 1000);
+  assert.equal(live(c), 0);
+  // Ended markers go after 10 minutes.
+  stamp(b, "stop", { agent_id: "B" }, NOW + 3 * MIN);
+  stamp(b, "prompt", {}, NOW + 14 * MIN);
+  assert.equal(read(b).s[H("sess-A")].r, undefined);
 });
 
 test("the 120-minute cut-off", () => {
@@ -306,6 +334,21 @@ test("spendRates: per session, by base name, with agent files; old files ignored
   // sid-1: k1 at its last numbers (1000) + 500 + 500 = 2000 tokens = $2 in 30 min = $4/h. k2 is too old.
   assert.deepEqual(r, { [H("sid-1")]: 4, [H("sid-2")]: 0.5 });
   assert.deepEqual(Object.keys(seen).sort(), [H("sid-1"), H("sid-2")].sort());
+});
+
+test("spendRates follows no linked subagents or workflows folder (W3.3 m7)", winSkip("links need rights on Windows"), async () => {
+  const root = join(realpathSync(tempDir()), "projects");
+  const outside = join(realpathSync(tempDir()), "elsewhere");
+  transcript(join(outside, "agent-z.jsonl"), [line("kz", NOW - 2 * MIN, 9000)]);
+  transcript(join(outside, "wf", "agent-w.jsonl"), [line("kw", NOW - 2 * MIN, 9000)]);
+  transcript(join(root, "proj-a", "sid-1.jsonl"), [line("k1", NOW - 5 * MIN, 1000)]);
+  mkdirSync(join(root, "proj-a", "sid-1"));
+  symlinkSync(outside, join(root, "proj-a", "sid-1", "subagents"));
+  transcript(join(root, "proj-a", "sid-2.jsonl"), [line("k2", NOW - 5 * MIN, 1000)]);
+  mkdirSync(join(root, "proj-a", "sid-2", "subagents"), { recursive: true });
+  symlinkSync(join(outside, "wf"), join(root, "proj-a", "sid-2", "subagents", "workflows"));
+  const r = await spendRates(root, NOW, fakeParse, fakeUsd);
+  assert.deepEqual(r, { [H("sid-1")]: 2, [H("sid-2")]: 2 }, "only the session files are priced");
 });
 
 test("spendRates: the newest 12 files only; a 5 MB file is read only from its tail", async () => {

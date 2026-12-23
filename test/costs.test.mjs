@@ -2,7 +2,7 @@
 // Temp folders only. The transcript parser and the prices are fakes; no real transcript is read.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir, NO_MODES } from "./safe-env.mjs";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../skills/agent-budget/scripts/costs.mjs";
 import { shortHash } from "../skills/agent-budget/scripts/files.mjs";
 import { resolveConfig } from "../skills/agent-budget/scripts/core.mjs";
+import { MAX_LINE_CHARS } from "../skills/agent-budget/scripts/transcripts.mjs";
 
 // ---------- fakes ----------
 
@@ -135,6 +136,19 @@ test("joinAgentLog joins kind and cost in either order", () => {
     assert.deepEqual(r.joined.map((j) => [j.id, j.role, j.model, j.usd]), [["a1", "build", "opus", 1]]);
     assert.equal(r.keep.length, 0);
   }
+});
+
+test("joinAgentLog keeps done lines for 3 days, the newest 30, so a continued agent counts only its increase (W3.3 m12)", () => {
+  const now = T0;
+  const done = (id, ageS) => ({ t: S(now) - ageS, e: "done", id, role: "build", usd: 1, tok: 10, end: S(now) - ageS });
+  const r = joinAgentLog([done("d7h", 7 * 3600), done("d4d", 4 * 86_400), ...Array.from({ length: 35 }, (_, i) => done(`n${i}`, 8 * 3600 + i))], now);
+  const ids = r.keep.map((l) => l.id);
+  assert.ok(ids.includes("d7h"), "a done line 7 hours old is kept");
+  assert.ok(!ids.includes("d4d"), "one 4 days old is not");
+  assert.equal(ids.length, 30);
+  // A continued agent's cost 7 hours later still joins with its role, as an increase.
+  const c = joinAgentLog([done("d7h", 7 * 3600), { t: S(now) - 60, e: "cost", id: "d7h", model: "opus", usd: 0.5, min: 2, tok: 5 }], now);
+  assert.deepEqual(c.joined.map((j) => [j.id, j.role]), [["d7h", "build"]]);
 });
 
 test("joinAgentLog keeps unjoined lines under 6 hours, joins a lone cost as any after 30 minutes", () => {
@@ -342,6 +356,9 @@ test("onHook: slotsFor gives the fixed slots with nothing measured, and a prompt
   const log = readFileSync(join(dir, "agents.log"), "utf8");
   assert.deepEqual(parseLog(log).map((l) => [l.e, l.s]), [["prompt", shortHash("sess-1")]]);
   assert.ok(!log.includes("secret") && !log.includes("sess-1"));
+  // A background agent's completion notice is not a user prompt: no event.
+  onHook(ctxFor(dir, { input: { hook_event_name: "UserPromptSubmit", session_id: "sess-1", task_notification: true } }));
+  assert.equal(readFileSync(join(dir, "agents.log"), "utf8"), log);
   const off = tempDir();
   onHook(ctxFor(off, { cfg: cfg({ transcripts: "off" }), input: { hook_event_name: "UserPromptSubmit", session_id: "s" } }));
   assert.equal(existsSync(join(off, "agents.log")), false);
@@ -367,6 +384,41 @@ function projectsWith(id, lines) {
   writeFileSync(file, lines.length ? `${lines.join("\n")}\n` : "");
   return { projects, file };
 }
+
+test("agentCost drops a line past the line cap without building it, and stops at its time limit (W3.3 m4)", async () => {
+  const d = tempDir();
+  const f = join(d, "long.jsonl");
+  const long = `{"usage":1,"pad":"${"x".repeat(MAX_LINE_CHARS + 10)}"}`;
+  writeFileSync(f, `${usageLine("a", "opus", iso(T0), { output: 1000 })}\n${long}\n${usageLine("b", "opus", iso(T0 + 60_000), { output: 500 })}\n`);
+  let calls = 0;
+  const c = await agentCost(f, (l) => (calls++, parse(l)), { usdOf });
+  assert.equal(c.tok, 1500);
+  assert.equal(calls, 2, "the long line never reaches the parser");
+  // Out of time before the end: unreadable for now, priced at a later refresh.
+  const many = join(d, "many.jsonl");
+  writeFileSync(many, `${usageLine("a", "opus", iso(T0), { output: 1 })}\n`.repeat(5000));
+  let t = 0;
+  assert.equal(await agentCost(many, parse, { usdOf, clock: () => (t += 30_000) }), null);
+});
+
+test("findAgentFile follows no link: not a linked subagents folder, workflows folder or file (W3.3 m7)", { skip: process.platform === "win32" ? "links need rights on Windows" : false }, async () => {
+  const { projects, file } = projectsWith("ln1", [usageLine("k", "opus", iso(T0), { output: 1 })]);
+  const stop = { p: shortHash("-tmp-some-project"), s: shortHash("sess-uuid-1"), id: "ln1" };
+  assert.equal(findAgentFile(projects, stop), file);
+  const outside = join(tempDir(), "elsewhere");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "agent-ln2.jsonl"), "");
+  const sess2 = join(projects, "-tmp-some-project", "sess-uuid-2");
+  mkdirSync(sess2);
+  symlinkSync(outside, join(sess2, "subagents"));
+  assert.equal(findAgentFile(projects, { p: stop.p, s: shortHash("sess-uuid-2"), id: "ln2" }), null, "linked subagents folder");
+  const sub = join(projects, "-tmp-some-project", "sess-uuid-1", "subagents");
+  symlinkSync(join(outside, "agent-ln2.jsonl"), join(sub, "agent-ln3.jsonl"));
+  assert.equal(findAgentFile(projects, { ...stop, id: "ln3" }), null, "linked file");
+  mkdirSync(join(sub, "workflows"));
+  symlinkSync(outside, join(sub, "workflows", "wf_1"));
+  assert.equal(findAgentFile(projects, { ...stop, id: "ln2" }), null, "linked workflow folder");
+});
 
 test("end to end: kind from the agent hook, cost at the stop, joined at refresh; nothing private stored", async () => {
   const dir = tempDir();

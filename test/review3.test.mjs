@@ -139,7 +139,7 @@ test("a stale lock left by a crashed run is taken over", async () => {
   const old = new Date(Date.now() - 5 * 60_000);
   utimesSync(lock, old, old);
   const now = Date.now();
-  const r = await refresh(dir, { force: true, fetch: async () => ({ ok: true, file: { version: 1, fetched_at: iso(now), five_hour: null, seven_day: { used: 5, resets_at: iso(now + D) }, fable: null, last_error: null } }) });
+  const r = await refresh(dir, { env: safeEnv(dir), force: true, fetch: async () => ({ ok: true, file: { version: 1, fetched_at: iso(now), five_hour: null, seven_day: { used: 5, resets_at: iso(now + D) }, fable: null, last_error: null } }) });
   assert.equal(r.ran, true);
   assert.equal(existsSync(lock), false);
 });

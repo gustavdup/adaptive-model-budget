@@ -72,7 +72,7 @@ test("hook command always exits 0 and prints one line", () => {
 test("refresh writes limits.json and budget.json with mode 0600", async () => {
   const dir = tmp();
   const fake = async (prev) => ({ ok: true, file: freshLimits(0) });
-  const r = await refresh(dir, { fetch: fake });
+  const r = await refresh(dir, { env: safeEnv(dir), fetch: fake });
   assert.equal(r.ran, true);
   for (const f of ["limits.json", "budget.json"]) assertMode(join(dir, f), 0o600);
   assert.equal(JSON.parse(readFileSync(join(dir, "budget.json"), "utf8")).status, "fresh");
@@ -84,8 +84,8 @@ test("refresh skips a fresh reading unless forced", async () => {
   writeAtomic(join(dir, "limits.json"), freshLimits(2));
   let calls = 0;
   const fake = async () => (calls++, { ok: true, file: freshLimits(0) });
-  assert.equal((await refresh(dir, { fetch: fake })).ran, false);
-  assert.equal((await refresh(dir, { fetch: fake, force: true })).ran, true);
+  assert.equal((await refresh(dir, { env: safeEnv(dir), fetch: fake })).ran, false);
+  assert.equal((await refresh(dir, { env: safeEnv(dir), fetch: fake, force: true })).ran, true);
   assert.equal(calls, 1);
 });
 
@@ -281,7 +281,7 @@ test("a stale lock taken over by another run is not removed by the first", async
   const dir = tmp();
   let release;
   const slow = (prev) => new Promise((res) => { release = () => res({ ok: true, file: freshLimits(0) }); });
-  const p = refresh(dir, { fetch: slow });
+  const p = refresh(dir, { env: safeEnv(dir), fetch: slow });
   await new Promise((r) => setTimeout(r, 20));
   writeFileSync(join(dir, "refresh.lock"), "someone else\n");
   release();

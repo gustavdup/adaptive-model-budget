@@ -13,7 +13,7 @@ import { sharesFromEvents } from "./history.mjs";
 import { usdOf } from "./prices.mjs";
 
 const LOOKBACK_MS = 35 * 24 * 3_600_000;
-const MAX_FILE_BYTES = 1024 * 1024 * 1024;
+export const MAX_FILE_BYTES = 1024 * 1024 * 1024;
 /** A safety cap on how many files are listed. The newest are kept. */
 const MAX_FILES = 5000;
 /** A longer line is dropped while it is read, never built in full. */
@@ -253,19 +253,20 @@ export function eventFromLine(line, sinceMs, memory) {
 /**
  * Stream one file line by line with a real line cap: a line past MAX_LINE_CHARS is dropped as it is
  * read, up to its newline, so no huge string is ever built. Every LINES_PER_CHECK lines it checks
- * the clock and stops the file once `end` has passed. Always resolves.
+ * the clock and stops the file once `end` has passed. Always resolves: true when the whole file was
+ * read, false on an error or when the time ran out. Also used by the agent cost read (costs.mjs).
  */
-function readLines(path, onLine, end, clock) {
+export function readLines(path, onLine, end, clock = Date.now) {
   return new Promise((resolve) => {
     let done = false;
     let buf = "";
     let dropping = false;
     let n = 0;
     let stream;
-    const finish = () => {
+    const finish = (ok) => {
       if (done) return;
       done = true;
-      resolve();
+      resolve(ok === true);
     };
     const emit = (line) => {
       if (line.endsWith("\r")) line = line.slice(0, -1);
@@ -276,7 +277,7 @@ function readLines(path, onLine, end, clock) {
     try {
       stream = createReadStream(path, { encoding: "utf8", highWaterMark: 64 * 1024 });
     } catch {
-      finish();
+      finish(false);
       return;
     }
     stream.on("data", (chunk) => {
@@ -298,18 +299,18 @@ function readLines(path, onLine, end, clock) {
         dropping = false;
         start = i + 1;
         if (++n % LINES_PER_CHECK === 0 && clock() > end) {
+          finish(false);
           stream.destroy();
-          finish();
           return;
         }
       }
     });
     stream.on("end", () => {
       if (!done && !dropping && buf) emit(buf);
-      finish();
+      finish(true);
     });
-    stream.on("error", finish);
-    stream.on("close", finish);
+    stream.on("error", () => finish(false));
+    stream.on("close", () => finish(false));
   });
 }
 

@@ -85,8 +85,8 @@ test("one odd low answer does not loosen the line; a second one confirms it", ()
 test("refresh holds the drop in the line but gives the history the % as read", async () => {
   const dir = tmp();
   const at = (used, t) => async () => ({ ok: true, file: holdDrops(loadLimits(dir), { version: 1, fetched_at: iso(t), fable_fetched_at: null, five_hour: null, seven_day: win(used, NEXT), fable: null, last_error: null }, t) });
-  await refresh(dir, { force: true, now: () => NOW, fetch: at(60, NOW) });
-  const r = await refresh(dir, { force: true, now: () => NOW + 20 * MIN, fetch: at(12, NOW + 20 * MIN) });
+  await refresh(dir, { env: safeEnv(dir), force: true, now: () => NOW, fetch: at(60, NOW) });
+  const r = await refresh(dir, { env: safeEnv(dir), force: true, now: () => NOW + 20 * MIN, fetch: at(12, NOW + 20 * MIN) });
   assert.match(r.budget.line, /week 60%/);
   assert.equal(loadLimits(dir).held.seven_day, 12);
   assert.equal(loadHistory(dir).last.held, 12);
@@ -147,7 +147,7 @@ test("refresh notes which windows pace moved tighter", async () => {
   const dir = tmp();
   const t = RESET + 3.5 * D;
   const fetch = (used) => async () => ({ ok: true, file: { version: 1, fetched_at: iso(t), fable_fetched_at: null, five_hour: null, seven_day: win(used, NEXT), fable: null, last_error: null } });
-  await refresh(dir, { force: true, now: () => t, fetch: fetch(70) });
+  await refresh(dir, { env: safeEnv(dir), force: true, now: () => t, fetch: fetch(70) });
   assert.equal(loadLimits(dir).paced.seven_day, iso(NEXT));
 });
 
@@ -163,7 +163,7 @@ test("the transcript scan stops once there are 2 good weeks of readings", async 
     scans++;
     return { shares: null };
   };
-  await refresh(dir, { force: true, scan: true, scanner, now: () => NOW, fetch: async () => ({ ok: true, file: limits({ fetched_at: iso(NOW) }) }) });
+  await refresh(dir, { env: safeEnv(dir), force: true, scan: true, scanner, now: () => NOW, fetch: async () => ({ ok: true, file: limits({ fetched_at: iso(NOW) }) }) });
   assert.equal(scans, 0);
 });
 
